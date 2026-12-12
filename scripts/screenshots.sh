@@ -56,6 +56,10 @@ capture() {
     echo "$screen ready after ${waited}s"
   else
     echo "warning: $screen not ready after ${waited}s; capturing anyway"
+    # Where the app is stuck: sample its main thread (simulator apps are ordinary processes on the Mac).
+    local pid
+    pid=$(pgrep -f "Contour.app/Contour" | head -1 || true)
+    if [ -n "$pid" ]; then sample "$pid" 3 -file "$OUT/hang-$screen.txt" >/dev/null 2>&1 || true; fi
   fi
   sleep "$settle"
   xcrun simctl io "$UDID" screenshot "$OUT/$screen.png" >/dev/null

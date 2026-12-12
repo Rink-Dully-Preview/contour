@@ -44,6 +44,7 @@ struct ContourMapView: View {
             }
             .onMapCameraChange(frequency: .onEnd) { context in
                 ui.visibleRegion = context.region
+                ui.cameraSettled(context.camera)
                 refreshFog()
             }
             .onTapGesture { point in
@@ -78,7 +79,10 @@ struct ContourMapView: View {
 
     /// Fog: one polygon over (three times) the visible area, with every cleared rectangle cut out of it.
     private func refreshFog() {
-        guard ui.showFog, let region = ui.visibleRegion else {
+        // Only at city to country scale: zoomed out further (or before the first framing, when MapKit may show the
+        // whole world) a fog polygon would reach past the poles and the date line.
+        guard ui.showFog, let region = ui.visibleRegion, region.span.latitudeDelta < 30,
+              region.span.longitudeDelta < 30, CLLocationCoordinate2DIsValid(region.center) else {
             fogPolygon = nil
             return
         }
@@ -94,12 +98,13 @@ struct ContourMapView: View {
             ]
             return MKPolygon(coordinates: corners, count: corners.count)
         }
-        let pad = 1.5
+        let north = min(85, c.latitude + s.latitudeDelta * 3), south = max(-85, c.latitude - s.latitudeDelta * 3)
+        let west = max(-180, c.longitude - s.longitudeDelta * 3), east = min(180, c.longitude + s.longitudeDelta * 3)
         let outer = [
-            CLLocationCoordinate2D(latitude: min(85, c.latitude + s.latitudeDelta * pad * 2), longitude: c.longitude - s.longitudeDelta * pad * 2),
-            CLLocationCoordinate2D(latitude: min(85, c.latitude + s.latitudeDelta * pad * 2), longitude: c.longitude + s.longitudeDelta * pad * 2),
-            CLLocationCoordinate2D(latitude: max(-85, c.latitude - s.latitudeDelta * pad * 2), longitude: c.longitude + s.longitudeDelta * pad * 2),
-            CLLocationCoordinate2D(latitude: max(-85, c.latitude - s.latitudeDelta * pad * 2), longitude: c.longitude - s.longitudeDelta * pad * 2),
+            CLLocationCoordinate2D(latitude: north, longitude: west),
+            CLLocationCoordinate2D(latitude: north, longitude: east),
+            CLLocationCoordinate2D(latitude: south, longitude: east),
+            CLLocationCoordinate2D(latitude: south, longitude: west),
         ]
         fogPolygon = MKPolygon(coordinates: outer, count: outer.count, interiorPolygons: holes)
     }

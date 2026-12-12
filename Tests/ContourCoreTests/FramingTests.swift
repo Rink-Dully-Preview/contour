@@ -74,3 +74,33 @@ final class FramingTests: XCTestCase {
         XCTAssertEqual(smooth[0], values[0], accuracy: 3.2)
     }
 }
+
+final class PitchLimitTests: XCTestCase {
+    private let window = CameraFraming.Window.screen(width: 402, height: 874, sheetHeight: 437, topInset: 112,
+                                                     padding: 22)
+
+    func testLongCityTripIsFlattenedToWhatMapKitAllows() throws {
+        // The demo's train: Shibuya to Shinjuku, 3.6 km north–south.
+        let train = [GeoPoint(35.6582, 139.7014), GeoPoint(35.6702, 139.7027), GeoPoint(35.6896, 139.7006)]
+        let f = try XCTUnwrap(PitchLimit().fit(train, window: window, aspect: 402.0 / 874, pitch: 45, heading: 0))
+        XCTAssertEqual(f.pitch, 34, accuracy: 0.01)
+        XCTAssertGreaterThan(f.distance, 9_000)
+    }
+
+    func testShortRunKeepsItsPitch() throws {
+        let run = [GeoPoint(36.6990, 137.8300), GeoPoint(36.6965, 137.8352)]
+        let f = try XCTUnwrap(PitchLimit().fit(run, window: window, aspect: 402.0 / 874, pitch: 62, heading: 120))
+        XCTAssertEqual(f.pitch, 62)
+    }
+
+    func testObservationsCapHigherAltitudesOnly() {
+        var limit = PitchLimit()
+        limit.record(altitude: 3_000, pitch: 50)
+        XCTAssertEqual(limit.maximumPitch(atAltitude: 2_000), 85)
+        XCTAssertEqual(limit.maximumPitch(atAltitude: 4_000), 50)
+        XCTAssertEqual(limit.maximumPitch(atAltitude: 9_000), 34)
+        limit.record(altitude: 2_000, pitch: 40)
+        XCTAssertEqual(limit.maximumPitch(atAltitude: 4_000), 40)
+        XCTAssertEqual(limit.observations.count, 2, "the looser 3 km and 7.5 km entries are implied by the 2 km one")
+    }
+}

@@ -1,6 +1,7 @@
 import MapKit
 import SwiftData
 import SwiftUI
+import os
 
 /// The whole app on one screen: a full-bleed dark 3D map behind a three-detent sheet.
 struct MapTimelineView: View {
@@ -9,7 +10,11 @@ struct MapTimelineView: View {
     @Namespace private var ns
 
     init() {
-        _ui = State(initialValue: TimelineUIState(day: AppModel.shared.initialDay()))
+        let model = AppModel.shared
+        let ui = TimelineUIState(day: model.initialDay())
+        // Screenshot runs start from the same state every time (a fog switch left on by one run must not leak).
+        if model.launchScreen != nil { ui.showFog = false }
+        _ui = State(initialValue: ui)
     }
 
     var body: some View {
@@ -82,7 +87,9 @@ struct DayScene: View {
                 ui.frameDay(items)
             }
         }
-        .onChange(of: ui.showFog) { _, on in UserDefaults.standard.set(on, forKey: AppSettings.fogVisible) }
+        .onChange(of: ui.showFog) { _, on in
+            if model.launchScreen == nil { UserDefaults.standard.set(on, forKey: AppSettings.fogVisible) }
+        }
         .onChange(of: items.isEmpty) { wasEmpty, isEmpty in
             // The day arrived after the first frame (demo days are written in the background): frame it.
             if wasEmpty && !isEmpty && ui.selectedID == nil { ui.frameDay(items) }
@@ -104,6 +111,7 @@ struct DayScene: View {
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("contour-screen-ready")
         try? Data(screen.utf8).write(to: marker)
+        Logger(subsystem: "app.contour", category: "screens").notice("screen \(screen, privacy: .public) ready")
     }
 
     private func open(_ screen: String) async {

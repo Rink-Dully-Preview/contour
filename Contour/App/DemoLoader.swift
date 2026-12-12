@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import os
 
 /// Fills an in-memory store with synthetic days built from public landmarks (see `DemoScenario`), run through the
 /// same filter, segmenter and ski analyzer as real data. Nothing here touches the person's real timeline.
@@ -60,6 +61,8 @@ enum DemoLoader {
                 fog.setLocality(DemoScenario.locality(for: s.point), forTileOf: s.point)
             }
             try? context.save()
+            Logger(subsystem: "app.contour", category: "demo")
+                .notice("demo day -\(day.offset) written: \(items.count) items, \(samples.count) samples")
             await Task.yield()
         }
     }

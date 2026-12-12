@@ -136,3 +136,45 @@ struct CameraFraming: Equatable, Sendable {
         return (x / (depth * t * max(0.2, aspect)), y * cos(phi) / (depth * t))
     }
 }
+
+/// MapKit lowers a camera's pitch when it is high above the ground ("to maintain map readability"); the limit is
+/// not documented beyond depending on the camera's altitude. This starts from what was measured on the simulator
+/// (a 45° request at about 8 km altitude came out near 34°, a 35° request at 13 km was kept) and learns from what
+/// MapKit actually applies. Lower altitudes allow steeper pitches, so an observation caps every higher altitude.
+struct PitchLimit: Equatable, Sendable {
+    struct Observation: Equatable, Sendable {
+        var altitude: Double
+        var pitch: Double
+    }
+
+    private(set) var observations: [Observation] = [Observation(altitude: 7_500, pitch: 34)]
+
+    func maximumPitch(atAltitude altitude: Double) -> Double {
+        observations.filter { $0.altitude <= altitude }.map(\.pitch).min() ?? 85
+    }
+
+    mutating func record(altitude: Double, pitch: Double) {
+        guard altitude.isFinite, altitude > 0, pitch.isFinite else { return }
+        observations.removeAll { $0.altitude >= altitude && $0.pitch >= pitch }
+        observations.append(Observation(altitude: altitude, pitch: pitch))
+        observations.sort { $0.altitude < $1.altitude }
+        if observations.count > 24 { observations.removeFirst(observations.count - 24) }
+    }
+
+    /// Fits with the requested pitch, lowered until MapKit will accept it at the resulting altitude.
+    func fit(_ points: [GeoPoint], window: CameraFraming.Window, aspect: Double, pitch: Double, heading: Double,
+             minimumWidth: Double = 0, minimumHeight: Double = 0) -> CameraFraming? {
+        var p = pitch
+        var best = CameraFraming.fit(points, window: window, aspect: aspect, pitch: p, heading: heading,
+                                     minimumWidth: minimumWidth, minimumHeight: minimumHeight)
+        for _ in 0..<4 {
+            guard let f = best else { return nil }
+            let cap = maximumPitch(atAltitude: f.distance * cos(p * .pi / 180))
+            guard p > cap + 0.5 else { break }
+            p = cap
+            best = CameraFraming.fit(points, window: window, aspect: aspect, pitch: p, heading: heading,
+                                     minimumWidth: minimumWidth, minimumHeight: minimumHeight)
+        }
+        return best
+    }
+}

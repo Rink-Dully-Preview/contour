@@ -2,6 +2,7 @@ import MapKit
 import Observation
 import QuartzCore
 import SwiftUI
+import os
 
 enum SheetDetent: Int, CaseIterable {
     case peek, half, full
@@ -167,6 +168,20 @@ final class TimelineUIState {
     var showCalendar = false
     var profileMetric: ProfileMetric = .elevation
     @ObservationIgnored private var cache: [UUID: (key: String, geometry: RouteGeometry)] = [:]
+    /// What MapKit has shown it allows for pitch (see `PitchLimit`), and the last framing, to correct it once.
+    @ObservationIgnored private var pitchLimit = PitchLimit()
+    @ObservationIgnored private var lastFraming: Framing?
+    private let log = Logger(subsystem: "app.contour", category: "camera")
+
+    private struct Framing {
+        let points: [GeoPoint]
+        let pitch: Double
+        let heading: Double
+        let minimumSpan: Double
+        let distance: Double
+        let at: Date
+        var corrected: Bool
+    }
     private let animator = ProgressAnimator()
 
     init(day: Date) {
@@ -264,19 +279,47 @@ final class TimelineUIState {
                       minimumSpan: ski ? 500 : 350)
     }
 
-    /// A camera that shows `points` between the status chip and the sheet, centred there (see `CameraFraming`).
+    /// A camera that shows `points` between the status chip and the sheet, centred there (see `CameraFraming`),
+    /// with the pitch lowered to what MapKit allows at that height.
     func cameraFitting(_ points: [GeoPoint], pitch: Double, heading: Double, minimumSpan: Double) -> MapCamera {
         let size = screenSize.height > 0 ? screenSize : CGSize(width: 402, height: 874)
         let window = CameraFraming.Window.screen(width: Double(size.width), height: Double(size.height),
                                                  sheetHeight: Double(sheetHeight),
                                                  topInset: Double(topInset) + 50, padding: 22)
-        guard let f = CameraFraming.fit(points, window: window, aspect: Double(size.width / size.height),
-                                        pitch: pitch, heading: heading, minimumWidth: minimumSpan * 0.5,
-                                        minimumHeight: minimumSpan * 0.6) else {
+        guard let f = pitchLimit.fit(points, window: window, aspect: Double(size.width / size.height), pitch: pitch,
+                                     heading: heading, minimumWidth: minimumSpan * 0.5,
+                                     minimumHeight: minimumSpan * 0.6) else {
             return MapCamera(centerCoordinate: CLLocationCoordinate2D(), distance: 2_000)
         }
+        lastFraming = Framing(points: points, pitch: f.pitch, heading: heading, minimumSpan: minimumSpan,
+                              distance: f.distance, at: Date(), corrected: false)
         return MapCamera(centerCoordinate: CLLocationCoordinate2D(latitude: f.center.latitude,
                                                                   longitude: f.center.longitude),
                          distance: f.distance, heading: f.heading, pitch: f.pitch)
+    }
+
+    /// The map's camera stopped moving. If it is the camera just asked for but MapKit flattened it, remember the
+    /// limit and fit again with the pitch MapKit allows, so the route still sits between the chip and the sheet.
+    func cameraSettled(_ actual: MapCamera) {
+        guard let last = lastFraming, !last.corrected else { return }
+        guard Date().timeIntervalSince(last.at) < 5 else {
+            lastFraming = nil
+            return
+        }
+        // Still on the way (an interrupted animation) or moved by a gesture: not the camera that was asked for.
+        guard abs(actual.distance / last.distance - 1) < 0.35 else { return }
+        lastFraming = nil
+        guard actual.pitch < last.pitch - 2 else { return }
+        let altitude = actual.distance * cos(actual.pitch * .pi / 180)
+        log.notice("pitch limited: asked \(last.pitch, format: .fixed(precision: 1)) got \(actual.pitch, format: .fixed(precision: 1)) at altitude \(Int(altitude)) m")
+        pitchLimit.record(altitude: altitude, pitch: actual.pitch)
+        let corrected = cameraFitting(last.points, pitch: actual.pitch, heading: last.heading,
+                                      minimumSpan: last.minimumSpan)
+        withAnimation(.smooth(duration: 0.35)) { camera = .camera(corrected) }
+        // cameraFitting stored a new framing; mark it corrected so this happens at most once per selection.
+        if var again = lastFraming {
+            again.corrected = true
+            lastFraming = again
+        }
     }
 }
