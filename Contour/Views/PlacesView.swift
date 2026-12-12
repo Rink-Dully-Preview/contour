@@ -91,7 +91,7 @@ struct PlaceRow: View {
             }
             Spacer()
             if let locality = place.locality {
-                Text(locality.uppercased()).font(Theme.num(9, .medium)).foregroundStyle(Theme.tertiary)
+                Text(locality).font(Theme.sans(11, .medium)).foregroundStyle(Theme.tertiary)
             }
         }
         .padding(.vertical, 12)

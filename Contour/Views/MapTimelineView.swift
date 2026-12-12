@@ -158,6 +158,13 @@ struct DayScene: View {
             }
         case "places":
             withAnimation(Theme.spring) { ui.tab = .places }
+        case "close":
+            // Zoomed in on the morning run: routes show their transport colours up close.
+            if let run = items.first(where: { $0.mode == .running }) ?? items.first(where: \.isTrip) {
+                withAnimation(Theme.spring) {
+                    ui.camera = .camera(MapCamera(centerCoordinate: run.coordinate, distance: 2_200, heading: 0, pitch: 40))
+                }
+            }
         case "photo":
             if let visit = items.first(where: { !$0.photoIDs.isEmpty }) {
                 ui.expand(visit, skiDay: false)
@@ -225,8 +232,8 @@ struct LiveChip: View {
                        font: Theme.num(10, .medium), color: Theme.secondary)
             } else if let detail {
                 Text(detail)
-                    .font(Theme.num(9, .medium))
-                    .foregroundStyle(Theme.tertiary)
+                    .font(Theme.sans(11, .medium))
+                    .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
             }
         }
@@ -244,8 +251,8 @@ struct LiveChip: View {
     }
 
     private var detail: String? {
-        if isDemo { return isLoading ? "BUILDING DAYS…" : "PUBLIC LANDMARKS" }
-        return live.isTracking ? nil : "PAUSED"
+        if isDemo { return isLoading ? "Building days…" : "Public landmarks" }
+        return live.isTracking ? nil : "Paused"
     }
 }
 
@@ -305,8 +312,13 @@ struct SheetHeader: View {
     }
 
     private var subtitle: String {
-        ui.day.formatted(.iso8601.year().month().day()).uppercased() + " · "
-            + ui.day.formatted(.dateTime.weekday(.abbreviated)).uppercased()
+        // "Friday 11 December" in the phone's own date order; no weekday when the title already is one, and the
+        // year only when it isn't this year.
+        let cal = Calendar.current
+        var style = Date.FormatStyle.dateTime.day().month(.wide)
+        if cal.isDateInToday(ui.day) || cal.isDateInYesterday(ui.day) { style = style.weekday(.wide) }
+        if !cal.isDate(ui.day, equalTo: Date(), toGranularity: .year) { style = style.year() }
+        return ui.day.formatted(style)
     }
 
     private func shift(_ days: Int) {

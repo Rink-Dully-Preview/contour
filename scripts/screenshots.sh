@@ -70,6 +70,7 @@ capture() {
 # The first launch also warms up map tiles.
 capture timeline 6
 capture timeline 4
+capture close 4
 capture trip 4
 capture ski 8
 capture skiday 6
