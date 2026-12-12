@@ -39,6 +39,7 @@ struct DayScene: View {
     @Query private var items: [TimelineItem]
     @Environment(AppModel.self) private var model
     @State private var didSetUp = false
+    @Namespace private var mapScope
 
     init(day: Date, ui: TimelineUIState, ns: Namespace.ID) {
         let start = Calendar.current.startOfDay(for: day)
@@ -54,9 +55,9 @@ struct DayScene: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
-                ContourMapView(ui: ui, items: items, isSkiDay: isSkiDay)
+                ContourMapView(ui: ui, items: items, isSkiDay: isSkiDay, scope: mapScope)
                     .ignoresSafeArea()
-                MapHUD(ui: ui, items: items, isSkiDay: isSkiDay)
+                MapHUD(ui: ui, items: items, isSkiDay: isSkiDay, scope: mapScope)
                     .opacity(ui.detent == .full ? 0 : 1)
                     .animation(Theme.snap, value: ui.detent)
                 ContourSheet(detent: $ui.detent, onHeightChange: { ui.sheetHeight = $0 }) {
@@ -78,6 +79,7 @@ struct DayScene: View {
             }
         }
         .background(Color.black)
+        .mapScope(mapScope)
         .task { await setUp() }
         .onChange(of: ui.day) { _, _ in
             ui.collapse()
@@ -162,11 +164,15 @@ struct MapHUD: View {
     @Bindable var ui: TimelineUIState
     let items: [TimelineItem]
     let isSkiDay: Bool
+    let scope: Namespace.ID
     @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(alignment: .top) {
-            LiveChip(live: model.live, isDemo: model.isDemo, isLoading: model.demoLoading)
+            VStack(alignment: .leading, spacing: 8) {
+                LiveChip(live: model.live, isDemo: model.isDemo, isLoading: model.demoLoading)
+                MapScaleView(scope: scope)
+            }
             Spacer()
             VStack(spacing: 8) {
                 InstrumentButton(symbol: "cloud.fog", active: ui.showFog) {
@@ -179,6 +185,8 @@ struct MapHUD: View {
                 InstrumentButton(symbol: "scope", active: false) {
                     ui.clearSelection(items: items)
                 }
+                // Appears only while the map is turned away from north (ski runs face down the slope).
+                MapCompass(scope: scope)
             }
         }
         .padding(.horizontal, 14)

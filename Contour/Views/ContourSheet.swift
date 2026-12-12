@@ -32,9 +32,16 @@ struct ContourSheet<Header: View, Content: View>: View {
     @State private var drag: CGFloat = 0
 
     var body: some View {
+        // The outer reader respects the safe area, so it reports the real status bar and home indicator insets;
+        // the inner one ignores it to draw edge to edge (and would report zero insets).
+        GeometryReader { outer in
+            let insets = outer.safeAreaInsets
+            sheet(top: insets.top, bottom: insets.bottom)
+        }
+    }
+
+    private func sheet(top: CGFloat, bottom: CGFloat) -> some View {
         GeometryReader { geo in
-            let top = geo.safeAreaInsets.top
-            let bottom = geo.safeAreaInsets.bottom
             let metrics = SheetMetrics(container: geo.size.height - top - bottom)
             let height = metrics.clamped(metrics.height(detent) - drag)
             VStack(spacing: 0) {

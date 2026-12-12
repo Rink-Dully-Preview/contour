@@ -31,8 +31,9 @@ struct ExploreView: View {
                 }
                 InstrumentLabel(text: "By ward / city")
                 VStack(spacing: 0) {
+                    let largest = stats.compactMap(\.fraction).max() ?? 0
                     ForEach(stats) { stat in
-                        LocalityRow(stat: stat)
+                        LocalityRow(stat: stat, largestFraction: largest)
                         Hairline()
                     }
                 }
@@ -66,6 +67,8 @@ struct ExploreView: View {
 
 struct LocalityRow: View {
     let stat: FogStore.LocalityStat
+    /// Bars are relative to the most explored district, so small shares stay readable; the number is absolute.
+    let largestFraction: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -83,7 +86,7 @@ struct LocalityRow: View {
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Theme.hairline).frame(height: 2)
                     Rectangle().fill(Color.white)
-                        .frame(width: geo.size.width * CGFloat(min(1, max(0.004, (stat.fraction ?? 0) * 4))), height: 2)
+                        .frame(width: geo.size.width * CGFloat(barShare), height: 2)
                 }
             }
             .frame(height: 2)
@@ -92,9 +95,14 @@ struct LocalityRow: View {
         .padding(.vertical, 12)
     }
 
+    private var barShare: Double {
+        guard let f = stat.fraction, largestFraction > 0 else { return 0.004 }
+        return min(1, max(0.004, f / largestFraction))
+    }
+
     private var areaText: String {
         let explored = String(format: "%.2f", stat.exploredArea / 1_000_000)
         guard let total = stat.totalArea else { return "\(explored) km² cleared" }
-        return "\(explored) of \(String(format: "%.1f", total / 1_000_000)) km² · bar ×4"
+        return "\(explored) of \(String(format: "%.1f", total / 1_000_000)) km²"
     }
 }

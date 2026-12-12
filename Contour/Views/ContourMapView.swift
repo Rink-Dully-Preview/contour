@@ -6,22 +6,38 @@ struct ContourMapView: View {
     @Bindable var ui: TimelineUIState
     let items: [TimelineItem]
     let isSkiDay: Bool
+    /// Shared with the HUD, which shows the compass and scale (the map's own would sit under the status bar).
+    let scope: Namespace.ID
     @Environment(AppModel.self) private var model
     @State private var fogPolygon: MKPolygon?
 
+    /// Steps of the draw-in animation; each step is drawn as a new map element (see `selectedRoute`).
+    private static let drawSteps = 36
+
+    private struct DrawStep: Identifiable {
+        let id: String
+        let coordinates: [CLLocationCoordinate2D]
+    }
+
     private var trips: [TimelineItem] { items.filter(\.isTrip) }
     private var visits: [TimelineItem] { items.filter(\.isVisit) }
+    private var selectedTrip: TimelineItem? { trips.first { $0.id == ui.selectedID } }
 
     var body: some View {
         MapReader { proxy in
-            Map(position: $ui.camera, interactionModes: .all) {
+            Map(position: $ui.camera, interactionModes: .all, scope: scope) {
                 if ui.showFog, let fog = fogPolygon {
                     MapPolygon(fog)
                         .foregroundStyle(Color.black.opacity(0.78))
                         .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
                 }
                 ForEach(trips) { item in
-                    route(for: item)
+                    if item.id != ui.selectedID {
+                        route(for: item)
+                    }
+                }
+                if let item = selectedTrip {
+                    selectedRoute(for: item)
                 }
                 ForEach(visits) { item in
                     Annotation(item.title, coordinate: item.coordinate, anchor: .center) {
@@ -38,10 +54,7 @@ struct ContourMapView: View {
                 UserAnnotation()
             }
             .mapStyle(mapStyle)
-            .mapControls {
-                MapCompass()
-                MapScaleView()
-            }
+            .mapControls {}
             .onMapCameraChange(frequency: .onEnd) { context in
                 ui.visibleRegion = context.region
                 ui.cameraSettled(context.camera)
@@ -68,13 +81,30 @@ struct ContourMapView: View {
     @MapContentBuilder
     private func route(for item: TimelineItem) -> some MapContent {
         let g = ui.geometry(for: item)
-        let selected = ui.selectedID == item.id
-        let dimmed = ui.selectedID != nil && !selected
-        let coordinates = selected ? g.coordinates(progress: ui.drawProgress) : g.coordinates
-        MapPolyline(coordinates: coordinates)
+        let dimmed = ui.selectedID != nil
+        MapPolyline(coordinates: g.coordinates)
             .stroke(item.mode.color.opacity(dimmed ? 0.32 : 1),
-                    style: StrokeStyle(lineWidth: selected ? 4.5 : 2.5, lineCap: .round, lineJoin: .round,
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round,
                                        dash: item.mode.dash.map { CGFloat($0) }))
+    }
+
+    /// The selected trip on top of the others: its whole route faintly, and the bright line drawing in along it.
+    /// Every step of the draw-in is a new map element, because MapKit does not reliably redraw a polyline whose
+    /// coordinates change while its identity stays the same (the selected route sometimes never appeared).
+    @MapContentBuilder
+    private func selectedRoute(for item: TimelineItem) -> some MapContent {
+        let g = ui.geometry(for: item)
+        let style = StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round,
+                                dash: item.mode.dash.map { CGFloat($0) })
+        let step = min(Self.drawSteps, max(0, Int((ui.drawProgress * Double(Self.drawSteps)).rounded(.down))))
+        let drawn = step == 0 ? [] : [DrawStep(id: "\(item.id.uuidString)-\(step)",
+                                               coordinates: g.coordinates(progress: Double(step) / Double(Self.drawSteps)))]
+        MapPolyline(coordinates: g.coordinates)
+            .stroke(item.mode.color.opacity(0.22), style: style)
+        ForEach(drawn) { part in
+            MapPolyline(coordinates: part.coordinates)
+                .stroke(item.mode.color, style: style)
+        }
     }
 
     /// Fog: one polygon over (three times) the visible area, with every cleared rectangle cut out of it.
