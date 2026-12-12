@@ -58,6 +58,26 @@ struct ContourMapView: View {
             // Keeps MapKit's logo and Legal link above the sheet (they must stay visible). MapKit also centres the
             // camera in this safe area, which CameraFraming takes into account (`Window.principal`).
             .safeAreaPadding(.bottom, ui.mapBottomInset)
+            // Programmatic flights: one spring (response 0.36 s, damping 0.86) on every camera property, turning
+            // the shorter way round (see TimelineUIState.FlightStyle).
+            .mapCameraKeyframeAnimator(trigger: ui.flight) { start in
+                let end = ui.flight.target ?? start
+                let spring = Spring(response: 0.36, dampingRatio: 0.86)
+                let duration = TimelineUIState.flightDuration
+                let turn = (end.heading - start.heading + 540).truncatingRemainder(dividingBy: 360) - 180
+                KeyframeTrack(\MapCamera.centerCoordinate) {
+                    SpringKeyframe(end.centerCoordinate, duration: duration, spring: spring)
+                }
+                KeyframeTrack(\MapCamera.distance) {
+                    SpringKeyframe(end.distance, duration: duration, spring: spring)
+                }
+                KeyframeTrack(\MapCamera.heading) {
+                    SpringKeyframe(start.heading + turn, duration: duration, spring: spring)
+                }
+                KeyframeTrack(\MapCamera.pitch) {
+                    SpringKeyframe(end.pitch, duration: duration, spring: spring)
+                }
+            }
             .onMapCameraChange(frequency: .continuous) { context in
                 ui.cameraMoved(context.camera, proxy: proxy)
             }

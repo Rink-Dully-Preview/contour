@@ -16,6 +16,11 @@ struct MapTimelineView: View {
         if model.launchScreen != nil {
             ui.showFog = false
             ui.logsCameras = true
+            // Screenshot runs can compare the two ways of flying the camera.
+            if let style = UserDefaults.standard.string(forKey: "ContourFlights")
+                .flatMap({ TimelineUIState.FlightStyle(rawValue: $0) }) {
+                ui.flightStyle = style
+            }
         }
         _ui = State(initialValue: ui)
     }

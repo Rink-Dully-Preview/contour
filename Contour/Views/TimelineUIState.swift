@@ -224,6 +224,21 @@ final class TimelineUIState {
     @ObservationIgnored private var mapProxy: MapProxy?
     @ObservationIgnored private var lastMove = Date.distantPast
     @ObservationIgnored private var settleWatch: Task<Void, Never>?
+
+    /// How the camera flies between framings. MapKit anchors an animated camera to the ground height under the
+    /// camera it starts from, so a flight from a valley-level overview to a ski run 560 m higher lands with the run
+    /// 170 pt too high. Keyframes set the camera frame by frame (each frame anchored where it is); `nudge` keeps
+    /// MapKit's own animation and re-anchors with a tiny second move once the camera has settled.
+    enum FlightStyle: String { case keyframes, nudge }
+    @ObservationIgnored var flightStyle: FlightStyle = .keyframes
+    /// A programmatic camera move: the map flies to `target` with keyframes whenever `id` changes.
+    struct Flight: Equatable {
+        var id = 0
+        var target: MapCamera?
+    }
+    var flight = Flight()
+    @ObservationIgnored private var flightEnds = Date.distantPast
+    nonisolated static let flightDuration = 0.9
     /// Screenshot runs log every settled camera next to the one that was asked for.
     @ObservationIgnored var logsCameras = false
     private let log = Logger(subsystem: "app.contour", category: "camera")
@@ -241,6 +256,7 @@ final class TimelineUIState {
         var at: Date
         var corrected = false
         var retries = 0
+        var nudged = false
     }
     private let animator = ProgressAnimator()
 
@@ -326,12 +342,25 @@ final class TimelineUIState {
         }
     }
 
-    /// Animates the map to `target`. MapKit ignores a position equal to the one it already holds, even when an
-    /// interrupted animation left the map somewhere else, so an unchanged target is nudged by a few centimetres.
+    /// Flies the map to `target` (see `FlightStyle`).
     private func move(to target: MapCamera) {
-        var target = target
-        if camera.camera == target { target.distance += 0.05 }
-        withAnimation(Theme.spring) { camera = .camera(target) }
+        flightEnds = Date().addingTimeInterval(Self.flightDuration)
+        switch flightStyle {
+        case .keyframes:
+            // Still framing itself automatically (the first framing after launch): take over without a flight,
+            // or MapKit would frame its content again whenever it changes.
+            if camera.camera == nil, !camera.positionedByUser {
+                camera = .camera(target)
+                return
+            }
+            flight = Flight(id: flight.id + 1, target: target)
+        case .nudge:
+            // MapKit ignores a position equal to the one it already holds, even when an interrupted animation left
+            // the map somewhere else, so an unchanged target is moved by a few centimetres.
+            var target = target
+            if camera.camera == target { target.distance += 0.05 }
+            withAnimation(Theme.spring) { camera = .camera(target) }
+        }
     }
 
     func scrub(to index: Int?, in geometry: RouteGeometry) {
@@ -419,17 +448,25 @@ final class TimelineUIState {
     /// sits between the chip and the sheet) or the animation was cut short (ask again, at most twice).
     private func cameraSettled() {
         guard let actual = liveCamera, let proxy = mapProxy, var last = lastFraming else { return }
+        // Only a camera that moved after the request can answer it.
+        guard lastMove > last.at else { return }
         // While the map is still being set up MapKit cannot place even its own centre: nothing to learn from that.
         guard proxy.convert(actual.centerCoordinate, to: .local) != nil else { return }
         if logsCameras { logCamera("camera settled", actual, last, proxy) }
-        guard !camera.positionedByUser, Date().timeIntervalSince(last.at) < 8 else {
+        // Moved again well after the flight (a gesture), or too long ago: no longer ours to correct.
+        guard lastMove <= flightEnds.addingTimeInterval(1), Date().timeIntervalSince(last.at) < 8 else {
             lastFraming = nil
             return
         }
         let asked = last.camera
         let altitude = actual.distance * cos(actual.pitch * .pi / 180)
-        let flattened = actual.pitch < last.pitch - 2
-        if flattened, !last.corrected, abs(actual.distance / asked.distance - 1) < 0.35 {
+        let offset = Geo.distance(GeoPoint(actual.centerCoordinate.latitude, actual.centerCoordinate.longitude),
+                                  GeoPoint(asked.centerCoordinate.latitude, asked.centerCoordinate.longitude))
+        // MapKit lowers a pitch it does not allow and keeps the rest; a flat camera elsewhere is something else
+        // (its own automatic framing at launch), not a limit.
+        let flattened = actual.pitch < last.pitch - 2 && actual.pitch >= 10
+            && abs(actual.distance / asked.distance - 1) < 0.05 && offset < asked.distance * 0.05
+        if flattened, !last.corrected {
             log.notice("pitch limited: asked \(last.pitch, format: .fixed(precision: 1)) got \(actual.pitch, format: .fixed(precision: 1)) at altitude \(Int(altitude)) m")
             pitchLimit.record(altitude: altitude, pitch: actual.pitch)
             move(to: cameraFitting(last.points, altitudes: last.altitudes, pitch: actual.pitch,
@@ -438,11 +475,17 @@ final class TimelineUIState {
             lastFraming?.corrected = true
             return
         }
-        let offset = Geo.distance(GeoPoint(actual.centerCoordinate.latitude, actual.centerCoordinate.longitude),
-                                  GeoPoint(asked.centerCoordinate.latitude, asked.centerCoordinate.longitude))
         let missed = abs(actual.distance / asked.distance - 1) > 0.04 || offset > asked.distance * 0.03
         if missed, !flattened, last.retries < 2 {
             last.retries += 1
+            last.at = Date()
+            lastFraming = last
+            move(to: asked)
+            return
+        }
+        // Re-anchor to the ground under the new centre (see `FlightStyle`).
+        if flightStyle == .nudge, last.pitch > 0, !last.nudged {
+            last.nudged = true
             last.at = Date()
             lastFraming = last
             move(to: asked)
