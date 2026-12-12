@@ -1,0 +1,359 @@
+import MapKit
+import SwiftData
+import SwiftUI
+
+/// The whole app on one screen: a full-bleed dark 3D map behind a three-detent sheet.
+struct MapTimelineView: View {
+    @Environment(AppModel.self) private var model
+    @State private var ui: TimelineUIState
+    @Namespace private var ns
+
+    init() {
+        let model = AppModel.shared
+        var day = model.initialDay()
+        if model.launchScreen == "ski" {
+            day = Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .day, value: -3, to: Date()) ?? Date())
+        }
+        _ui = State(initialValue: TimelineUIState(day: day))
+    }
+
+    var body: some View {
+        DayScene(day: ui.day, ui: ui, ns: ns)
+            .sheet(isPresented: $ui.showSettings) {
+                SettingsView(ui: ui)
+                    .presentationDetents([.large])
+                    .presentationBackground(Theme.sheet)
+            }
+            .sheet(isPresented: $ui.showCalendar) {
+                CalendarSheet(day: $ui.day)
+                    .presentationDetents([.medium])
+                    .presentationBackground(Theme.sheet)
+            }
+    }
+}
+
+/// One day: its items feed both the map and the sheet.
+struct DayScene: View {
+    @Bindable var ui: TimelineUIState
+    let ns: Namespace.ID
+    @Query private var items: [TimelineItem]
+    @Environment(AppModel.self) private var model
+    @State private var didSetUp = false
+
+    init(day: Date, ui: TimelineUIState, ns: Namespace.ID) {
+        let start = Calendar.current.startOfDay(for: day)
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        _items = Query(filter: #Predicate<TimelineItem> { $0.endDate > start && $0.startDate < end },
+                       sort: \TimelineItem.startDate)
+        self.ui = ui
+        self.ns = ns
+    }
+
+    private var isSkiDay: Bool { items.filter { $0.mode == .skiing }.count >= 2 }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                ContourMapView(ui: ui, items: items, isSkiDay: isSkiDay)
+                    .ignoresSafeArea()
+                MapHUD(ui: ui, items: items, isSkiDay: isSkiDay)
+                    .opacity(ui.detent == .full ? 0 : 1)
+                    .animation(Theme.snap, value: ui.detent)
+                ContourSheet(detent: $ui.detent, onHeightChange: { ui.sheetHeight = $0 }) {
+                    SheetHeader(ui: ui)
+                } content: { isFull in
+                    SheetBody(ui: ui, items: items, isSkiDay: isSkiDay, ns: ns, isFull: isFull)
+                }
+                if let photo = ui.expandedPhotoID {
+                    PhotoViewer(id: photo, ns: ns) {
+                        withAnimation(Theme.spring) { ui.expandedPhotoID = nil }
+                    }
+                    .zIndex(10)
+                }
+            }
+            .onAppear {
+                ui.screenSize = CGSize(width: geo.size.width,
+                                       height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+            }
+        }
+        .background(Color.black)
+        .task { await setUp() }
+        .onChange(of: ui.day) { _, _ in
+            ui.collapse()
+            ui.selectedID = nil
+            Task {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                ui.frameDay(items)
+            }
+        }
+        .onChange(of: ui.showFog) { _, on in UserDefaults.standard.set(on, forKey: AppSettings.fogVisible) }
+    }
+
+    /// First appearance: frame the day, then (for screenshot runs) open the requested screen.
+    private func setUp() async {
+        guard !didSetUp else { return }
+        didSetUp = true
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        ui.frameDay(items)
+        guard let screen = model.launchScreen else { return }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        switch screen {
+        case "full":
+            withAnimation(Theme.spring) { ui.detent = .full }
+        case "trip":
+            if let train = items.first(where: { $0.mode == .train }) ?? items.first(where: \.isTrip) {
+                ui.expand(train, skiDay: isSkiDay)
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                let g = ui.geometry(for: train)
+                ui.scrub(to: g.index(atDistance: g.length * 0.46), in: g)
+            }
+        case "ski":
+            let runs = items.filter { $0.mode == .skiing }
+            if let run = runs.dropFirst(2).first ?? runs.first {
+                ui.expand(run, skiDay: true)
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                let g = ui.geometry(for: run)
+                ui.scrub(to: g.index(atDistance: g.length * 0.55), in: g)
+            }
+        case "skiday":
+            withAnimation(Theme.spring) { ui.detent = .half }
+        case "fog":
+            ui.showFog = true
+            withAnimation(Theme.spring) { ui.tab = .explore }
+        case "insights":
+            withAnimation(Theme.spring) {
+                ui.tab = .insights
+                ui.detent = .full
+            }
+        case "places":
+            withAnimation(Theme.spring) { ui.tab = .places }
+        case "photo":
+            if let visit = items.first(where: { !$0.photoIDs.isEmpty }) {
+                ui.expand(visit, skiDay: false)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                withAnimation(Theme.spring) { ui.expandedPhotoID = visit.photoIDs.first }
+            }
+        default:
+            break
+        }
+    }
+}
+
+/// Top of the map: what is happening now, and the layer switches.
+struct MapHUD: View {
+    @Bindable var ui: TimelineUIState
+    let items: [TimelineItem]
+    let isSkiDay: Bool
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(alignment: .top) {
+            LiveChip(live: model.live, isDemo: model.isDemo)
+            Spacer()
+            VStack(spacing: 8) {
+                InstrumentButton(symbol: "cloud.fog", active: ui.showFog) {
+                    withAnimation(Theme.snap) { ui.showFog.toggle() }
+                }
+                InstrumentButton(symbol: "view.3d", active: ui.is3D) {
+                    ui.is3D.toggle()
+                    ui.frameDay(items)
+                }
+                InstrumentButton(symbol: "scope", active: false) {
+                    ui.clearSelection(items: items)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+    }
+}
+
+/// The live status chip: activity or place, speed, and what the power engine is doing.
+struct LiveChip: View {
+    let live: LiveStatus
+    let isDemo: Bool
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Circle()
+                .fill(live.isTracking ? (live.powerState == .sleeping ? Theme.tertiary : Color.white) : Theme.tertiary)
+                .frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.sans(12, .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if live.isTracking {
+                        Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) },
+                               font: Theme.mono(10, .medium), color: Theme.secondary)
+                        Text(live.powerState.title.uppercased())
+                            .font(Theme.mono(9, .medium))
+                            .foregroundStyle(Theme.tertiary)
+                    } else {
+                        Text(isDemo ? "PUBLIC LANDMARKS" : "PAUSED")
+                            .font(Theme.mono(9, .medium))
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .instrumentBackground(cornerRadius: 10)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+    }
+
+    private var title: String {
+        if isDemo { return "Demo data" }
+        guard live.isTracking else { return "Not recording" }
+        if let mode = live.mode { return mode.liveTitle }
+        return live.placeName ?? "Stationary"
+    }
+}
+
+/// Date navigation, tabs and the live strip at the top of the sheet.
+struct SheetHeader: View {
+    @Bindable var ui: TimelineUIState
+    @Environment(AppModel.self) private var model
+
+    private var isToday: Bool { Calendar.current.isDateInToday(ui.day) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                Button { shift(-1) } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                Button { ui.showCalendar = true } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(Theme.sans(20, .semibold)).foregroundStyle(Theme.primary)
+                        Text(subtitle).font(Theme.mono(10, .medium)).foregroundStyle(Theme.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+                Button { shift(1) } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                        .opacity(isToday ? 0.25 : 1)
+                }
+                .buttonStyle(.plain)
+                .disabled(isToday)
+                Spacer()
+                Button { ui.showSettings = true } label: {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 15, weight: .medium))
+                        .frame(width: 34, height: 34)
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(Theme.primary)
+            PillTabs(selection: $ui.tab, tabs: SheetTab.allCases) { $0.title }
+            if model.live.isTracking && isToday && ui.tab == .timeline {
+                LiveStrip(live: model.live)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 6)
+        .sensoryFeedback(.selection, trigger: ui.day)
+    }
+
+    private var title: String {
+        let cal = Calendar.current
+        if cal.isDateInToday(ui.day) { return "Today" }
+        if cal.isDateInYesterday(ui.day) { return "Yesterday" }
+        return ui.day.formatted(.dateTime.weekday(.wide))
+    }
+
+    private var subtitle: String {
+        ui.day.formatted(.iso8601.year().month().day()).uppercased() + " · "
+            + ui.day.formatted(.dateTime.weekday(.abbreviated)).uppercased()
+    }
+
+    private func shift(_ days: Int) {
+        guard let next = Calendar.current.date(byAdding: .day, value: days, to: ui.day) else { return }
+        withAnimation(Theme.snap) { ui.day = Calendar.current.startOfDay(for: next) }
+    }
+}
+
+/// Today's live numbers under the tabs.
+struct LiveStrip: View {
+    let live: LiveStatus
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let mode = live.mode {
+                Image(systemName: mode.symbol).foregroundStyle(mode.color).font(.system(size: 12, weight: .semibold))
+                Text(mode.liveTitle).font(Theme.sans(13, .semibold))
+            } else {
+                Circle().fill(Color.white).frame(width: 6, height: 6)
+                Text(live.placeName ?? "Here").font(Theme.sans(13, .semibold)).lineLimit(1)
+            }
+            if let since = live.since {
+                Text("since \(Theme.clock(since))").font(Theme.mono(11)).foregroundStyle(Theme.tertiary)
+            }
+            Spacer()
+            Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) }, font: Theme.mono(12, .medium))
+            Ticker(value: live.todayDistance / 1_000, format: { String(format: "%.2f km", $0) },
+                   font: Theme.mono(12, .medium), color: Theme.secondary)
+        }
+        .foregroundStyle(Theme.primary)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+    }
+}
+
+struct SheetBody: View {
+    @Bindable var ui: TimelineUIState
+    let items: [TimelineItem]
+    let isSkiDay: Bool
+    let ns: Namespace.ID
+    let isFull: Bool
+
+    var body: some View {
+        Group {
+            switch ui.tab {
+            case .timeline:
+                TimelineTab(ui: ui, items: items, isSkiDay: isSkiDay, ns: ns, isFull: isFull)
+            case .places:
+                PlacesView(ui: ui, isFull: isFull)
+            case .insights:
+                InsightsView(ui: ui, isFull: isFull)
+            case .explore:
+                ExploreView(ui: ui, isFull: isFull)
+            }
+        }
+        .transition(.opacity)
+        .animation(Theme.snap, value: ui.tab)
+    }
+}
+
+struct CalendarSheet: View {
+    @Binding var day: Date
+    @Environment(\.dismiss) private var dismiss
+    @State private var picked = Date()
+
+    var body: some View {
+        VStack(spacing: 12) {
+            DatePicker("Day", selection: $picked, in: ...Date(), displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .tint(.white)
+            Button {
+                day = Calendar.current.startOfDay(for: picked)
+                dismiss()
+            } label: {
+                Text("Show day").font(Theme.sans(15, .semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18)
+        .onAppear { picked = day }
+        .preferredColorScheme(.dark)
+    }
+}

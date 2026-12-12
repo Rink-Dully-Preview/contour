@@ -1,0 +1,68 @@
+# Generated Xcode project (run `xcodegen generate`) and per-user Xcode state
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+DerivedData/
+build/
+/artifacts/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# Build products
+*.ipa
+*.app
+*.dSYM
+*.dSYM.zip
+*.xcarchive
+
+# Local user data and exports: timelines, places and tracks never go in the repo
+*.store
+*.store-shm
+*.store-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.gpx
+*.kml
+*.fit
+Exports/
+exports/
+Contour-*.json
+contour-export*.json
+fog.bin
+UserData/
+
+# Secrets, signing and local configuration: keys are typed into the app's Settings, never committed
+.env
+.env.*
+*.env
+*.xcconfig.local
+Local.xcconfig
+Secrets.xcconfig
+Secrets.swift
+GoogleService-Info.plist
+*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.pem
+*.key
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

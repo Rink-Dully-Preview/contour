@@ -1,0 +1,72 @@
+# Tests the engine on Linux, builds the iPhone app on macOS (unsigned), takes simulator screenshots of the demo
+# data, and uploads a ready-to-open Xcode project.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    name: Engine tests (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.1-noble
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift test
+        run: swift test
+
+  ios:
+    name: iOS build and screenshots
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -i ios || true
+      - name: Tools
+        run: brew install xcodegen
+      - name: Generate the Xcode project
+        run: xcodegen generate
+      - name: Engine tests (macOS)
+        run: swift test
+      - name: Build for the simulator (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project Contour.xcodeproj -scheme Contour -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning:.*Contour/|\*\* BUILD" | head -300
+      - name: Upload the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+      - name: Screenshots of the demo data
+        run: bash scripts/screenshots.sh build/Build/Products/Debug-iphonesimulator/Contour.app shots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore
+      - name: Package the project
+        run: |
+          rm -rf build shots build.log
+          cd .. && ditto -c -k --keepParent "$(basename "$GITHUB_WORKSPACE")" Contour-Xcode-project.zip
+          mv Contour-Xcode-project.zip "$GITHUB_WORKSPACE/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Contour-Xcode-project
+          path: Contour-Xcode-project.zip

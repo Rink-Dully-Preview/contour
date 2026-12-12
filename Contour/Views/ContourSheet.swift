@@ -1,0 +1,93 @@
+import SwiftUI
+
+/// Detent heights for the bottom sheet, measured inside the safe area.
+struct SheetMetrics {
+    /// Safe-area height (screen minus status bar and home indicator).
+    let container: CGFloat
+
+    func height(_ detent: SheetDetent) -> CGFloat {
+        switch detent {
+        case .peek: return 152
+        case .half: return max(300, container * 0.5)
+        case .full: return container - 6
+        }
+    }
+
+    func clamped(_ proposed: CGFloat) -> CGFloat {
+        let low = height(.peek), high = height(.full)
+        if proposed > high { return high + (proposed - high) * 0.15 }
+        if proposed < low { return low - (low - proposed) * 0.3 }
+        return proposed
+    }
+}
+
+/// A three-detent draggable sheet (peek, half, full) drawn in the instrument style: #0A0A0C over ultra-thin
+/// material, a 0.5 pt hairline edge, no shadow. Below full height its content does not scroll and every drag moves
+/// the sheet; at full height the content scrolls and the header still drags it down.
+struct ContourSheet<Header: View, Content: View>: View {
+    @Binding var detent: SheetDetent
+    let onHeightChange: (CGFloat) -> Void
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let content: (_ isFull: Bool) -> Content
+    @State private var drag: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let top = geo.safeAreaInsets.top
+            let bottom = geo.safeAreaInsets.bottom
+            let metrics = SheetMetrics(container: geo.size.height - top - bottom)
+            let height = metrics.clamped(metrics.height(detent) - drag)
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.28))
+                        .frame(width: 36, height: 4)
+                        .padding(.top, 8)
+                        .padding(.bottom, 8)
+                    header()
+                }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .gesture(dragGesture(metrics))
+                content(detent == .full)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .clipped()
+                    .gesture(dragGesture(metrics), including: detent == .full ? .subviews : .all)
+                Color.clear.frame(height: bottom)
+            }
+            .frame(width: geo.size.width, height: height + bottom, alignment: .top)
+            .background {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Rectangle().fill(Theme.sheet.opacity(0.84))
+                }
+            }
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous))
+            .overlay {
+                UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth)
+            }
+            .position(x: geo.size.width / 2, y: geo.size.height - (height + bottom) / 2)
+            .onChange(of: height, initial: true) { _, h in onHeightChange(h + bottom) }
+            .sensoryFeedback(.impact(weight: .light), trigger: detent)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func dragGesture(_ metrics: SheetMetrics) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                drag = value.translation.height
+            }
+            .onEnded { value in
+                let projected = metrics.height(detent) - value.predictedEndTranslation.height
+                let target = SheetDetent.allCases.min {
+                    abs(metrics.height($0) - projected) < abs(metrics.height($1) - projected)
+                } ?? detent
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    detent = target
+                    drag = 0
+                }
+            }
+    }
+}

@@ -1,0 +1,272 @@
+import CoreLocation
+import Foundation
+import Observation
+import SwiftData
+import SwiftUI
+import os
+
+/// Owns the store and wires the sensors to the timeline. One per app.
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    private(set) var container: ModelContainer
+    private(set) var isDemo: Bool
+    /// Changes when the store is swapped (demo on/off) so the UI rebuilds against the new store.
+    private(set) var storeID = UUID()
+    private(set) var fog: FogStore
+    var live = LiveStatus()
+    var authorization: CLAuthorizationStatus = .notDetermined
+    var photosAuthorized = PhotoMatcher.isAuthorized
+    var healthConnected = UserDefaults.standard.bool(forKey: AppSettings.healthRequested)
+    private(set) var trackingEnabled: Bool
+    /// Screenshot automation: which screen to open (see scripts/screenshots.sh).
+    let launchScreen: String?
+
+    let location = LocationEngine()
+    let motion = MotionEngine()
+    let namer = PlaceNamer()
+    let photos = PhotoMatcher()
+    let health = HealthService()
+    let stations = TransitStationIndex()
+    @ObservationIgnored private(set) var learner: PlaceLearner
+    @ObservationIgnored private(set) var recorder: TimelineRecorder
+    @ObservationIgnored private(set) var exporter: Exporter
+    @ObservationIgnored private var filter = KalmanFilter2D()
+    @ObservationIgnored private let log = Logger(subsystem: "app.contour", category: "app")
+
+    private init() {
+        let defaults = UserDefaults.standard
+        let demo = defaults.bool(forKey: AppSettings.demoMode)
+        isDemo = demo
+        launchScreen = defaults.string(forKey: AppSettings.screen)
+        trackingEnabled = defaults.object(forKey: AppSettings.trackingEnabled) as? Bool ?? false
+        let container = AppModel.makeContainer(demo: demo)
+        self.container = container
+        let learner = PlaceLearner(context: container.mainContext)
+        self.learner = learner
+        recorder = TimelineRecorder(context: container.mainContext, learner: learner)
+        exporter = Exporter(context: container.mainContext)
+        fog = FogStore(persistent: !demo)
+        wire()
+        if demo { DemoLoader.load(into: self) }
+    }
+
+    static func makeContainer(demo: Bool) -> ModelContainer {
+        if let c = try? ContourStore.makeContainer(inMemory: demo) { return c }
+        // A store that cannot be opened must not crash the app; fall back to memory and say so in the log.
+        Logger(subsystem: "app.contour", category: "app").error("persistent store failed; using memory")
+        return try! ContourStore.makeContainer(inMemory: true)
+    }
+
+    var context: ModelContext { container.mainContext }
+    var editor: TimelineEditor { TimelineEditor(context: context, learner: learner) }
+
+    private func wire() {
+        location.onLocations = { [weak self] locations in self?.handle(locations) }
+        location.onVisit = { [weak self] _ in self?.recorder.processTail() }
+        location.onAuthorizationChange = { [weak self] status in self?.authorization = status }
+        location.onPowerStateChange = { [weak self] state in self?.live.powerState = state }
+        authorization = location.authorization
+        configureRecorder()
+    }
+
+    private func configureRecorder() {
+        let stations = self.stations
+        recorder.classifierContext = { stations.classifierContext() }
+        recorder.onLive = { [weak self] status in
+            guard let self else { return }
+            var next = status
+            next.powerState = self.live.powerState
+            next.isTracking = self.live.isTracking
+            self.live = next
+            self.publishWidget()
+        }
+        recorder.onItemsClosed = { [weak self] items in
+            guard let self else { return }
+            Task { await self.enrich(items) }
+        }
+        recorder.onExplored = { [weak self] samples in self?.fog.reveal(samples) }
+    }
+
+    // MARK: Lifecycle
+
+    func bootstrap() {
+        BackgroundRefresh.register { [weak self] in self?.backgroundRefresh() }
+        if trackingEnabled && !isDemo { startSensors() }
+        BackgroundRefresh.schedule()
+    }
+
+    func setTracking(_ on: Bool) {
+        trackingEnabled = on
+        UserDefaults.standard.set(on, forKey: AppSettings.trackingEnabled)
+        if on && !isDemo { startSensors() } else { stopSensors() }
+    }
+
+    private func startSensors() {
+        location.start()
+        motion.start()
+        live.isTracking = true
+    }
+
+    private func stopSensors() {
+        location.stop()
+        motion.stop()
+        live.isTracking = false
+        recorder.flushExplored()
+        recorder.processTail()
+    }
+
+    func requestLocationAccess() { location.requestAuthorization() }
+
+    func requestPhotos() async {
+        photosAuthorized = await photos.requestAccess()
+        if photosAuthorized { attachPhotos(recentDays: 14) }
+    }
+
+    func requestHealth() async {
+        healthConnected = await health.requestAccess()
+    }
+
+    func sceneBecameActive() {
+        authorization = location.authorization
+        photosAuthorized = PhotoMatcher.isAuthorized
+        if !isDemo {
+            recorder.processTail()
+            Task { await fog.resolveLocalities() }
+        }
+    }
+
+    func sceneEnteredBackground() {
+        guard !isDemo else { return }
+        recorder.flushExplored()
+        try? context.save()
+        fog.save()
+        exporter.runScheduledExportIfDue()
+        BackgroundRefresh.schedule()
+    }
+
+    func backgroundRefresh() {
+        guard !isDemo else { return }
+        recorder.flushExplored()
+        recorder.processTail()
+        exporter.runScheduledExportIfDue()
+        fog.save()
+        publishWidget()
+    }
+
+    // MARK: Demo
+
+    func setDemo(_ on: Bool) {
+        guard on != isDemo else { return }
+        if on { stopSensors() }
+        isDemo = on
+        UserDefaults.standard.set(on, forKey: AppSettings.demoMode)
+        container = AppModel.makeContainer(demo: on)
+        learner = PlaceLearner(context: container.mainContext)
+        recorder = TimelineRecorder(context: container.mainContext, learner: learner)
+        exporter = Exporter(context: container.mainContext)
+        fog = FogStore(persistent: !on)
+        filter = KalmanFilter2D()
+        configureRecorder()
+        if on {
+            DemoLoader.load(into: self)
+        } else {
+            stations.seeded = []
+            if trackingEnabled { startSensors() }
+        }
+        storeID = UUID()
+    }
+
+    /// The day the timeline opens on: today, or the latest day that has items.
+    func initialDay() -> Date {
+        let today = Calendar.current.startOfDay(for: Date())
+        var descriptor = FetchDescriptor<TimelineItem>(sortBy: [SortDescriptor(\.endDate, order: .reverse)])
+        descriptor.fetchLimit = 1
+        guard isDemo, let latest = (try? context.fetch(descriptor))?.first else { return today }
+        return Calendar.current.startOfDay(for: latest.startDate)
+    }
+
+    // MARK: Pipeline
+
+    private func handle(_ locations: [CLLocation]) {
+        for loc in locations where loc.horizontalAccuracy >= 0 && loc.horizontalAccuracy <= 1_000 {
+            guard Date().timeIntervalSince(loc.timestamp) < 900 else { continue }
+            let raw = GeoSample(timestamp: loc.timestamp, latitude: loc.coordinate.latitude,
+                                longitude: loc.coordinate.longitude,
+                                altitude: motion.fusedAltitude(gpsAltitude: loc.altitude,
+                                                               verticalAccuracy: loc.verticalAccuracy),
+                                horizontalAccuracy: loc.horizontalAccuracy, verticalAccuracy: loc.verticalAccuracy,
+                                speed: loc.speed, course: loc.course, motion: motion.current,
+                                motionConfidence: motion.confidence)
+            let q = KalmanFilter2D.accelerationVariance(for: raw.motion, speed: max(0, raw.speed))
+            guard let smooth = filter.process(raw, accelerationVariance: q) else { continue }
+            location.observe(filtered: smooth)
+            recorder.ingest(smooth)
+            live.speed = max(0, smooth.speed)
+            live.altitude = smooth.altitude
+        }
+    }
+
+    /// Names, photos, health numbers and station lookups for items that just closed.
+    func enrich(_ items: [TimelineItem]) async {
+        for item in items {
+            if item.isVisit && item.place == nil {
+                if let candidate = await namer.name(for: item.center, radius: item.radius), item.place == nil {
+                    learner.createPlace(for: item, name: candidate.name, category: candidate.category,
+                                        source: candidate.source, locality: candidate.locality)
+                }
+            }
+            if item.isTrip && item.mode.isMotorised {
+                if let a = item.leadIn { await stations.prefetch(around: a) }
+                if let b = item.sortedSamples.last?.point { await stations.prefetch(around: b) }
+            }
+            if PhotoMatcher.isAuthorized && item.photosFetchedAt == nil {
+                item.photoIDs = photos.assetIDs(for: item)
+                item.photosFetchedAt = Date()
+            }
+            if healthConnected && item.healthFetchedAt == nil {
+                let m = await health.metrics(from: item.startDate, to: item.endDate)
+                item.steps = m.steps
+                item.activeEnergy = m.activeEnergy
+                item.flightsClimbed = m.flightsClimbed
+                item.heartRateAverage = m.heartRateAverage
+                item.heartRateMax = m.heartRateMax
+                item.healthFetchedAt = Date()
+            }
+        }
+        try? context.save()
+        fog.save()
+    }
+
+    func attachPhotos(recentDays: Int) {
+        let start = Calendar.current.date(byAdding: .day, value: -recentDays, to: Date()) ?? Date()
+        for item in context.items(from: start, to: Date()) where item.photosFetchedAt == nil {
+            item.photoIDs = photos.assetIDs(for: item)
+            item.photosFetchedAt = Date()
+        }
+        try? context.save()
+    }
+
+    func refreshHealth(for item: TimelineItem) async {
+        guard healthConnected else { return }
+        let m = await health.metrics(from: item.startDate, to: item.endDate)
+        item.steps = m.steps
+        item.activeEnergy = m.activeEnergy
+        item.flightsClimbed = m.flightsClimbed
+        item.heartRateAverage = m.heartRateAverage
+        item.heartRateMax = m.heartRateMax
+        item.healthFetchedAt = Date()
+        try? context.save()
+    }
+
+    func publishWidget() {
+        let today = Calendar.current.startOfDay(for: Date())
+        let visits = context.items(from: today, to: today.addingTimeInterval(86_400)).filter(\.isVisit).count
+        let snapshot = WidgetSnapshot(placeName: live.mode == nil ? live.placeName : nil, modeRaw: live.mode?.rawValue,
+                                      since: live.since ?? Date(), todayDistance: live.todayDistance,
+                                      todayVisits: visits, isTracking: live.isTracking, updated: Date())
+        WidgetBridge.publish(snapshot)
+    }
+}

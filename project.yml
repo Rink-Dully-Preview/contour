@@ -1,0 +1,68 @@
+# XcodeGen spec for Contour. `brew install xcodegen && xcodegen generate` writes Contour.xcodeproj.
+# To sign with your own Apple account, change CONTOUR_BUNDLE_ID below (the widget and App Group follow it),
+# then pick your team in Xcode under Signing & Capabilities.
+name: Contour
+options:
+  bundleIdPrefix: app.contour
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+    CONTOUR_BUNDLE_ID: app.contour.ios
+    CONTOUR_APP_GROUP: group.$(CONTOUR_BUNDLE_ID)
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+targets:
+  Contour:
+    type: application
+    platform: iOS
+    sources:
+      - path: Contour
+      - path: Shared
+    dependencies:
+      - target: ContourWidgets
+    settings:
+      base:
+        PRODUCT_NAME: Contour
+        PRODUCT_BUNDLE_IDENTIFIER: $(CONTOUR_BUNDLE_ID)
+        INFOPLIST_FILE: Config/Contour-Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Config/Contour.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+  ContourWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ContourWidgets
+      - path: Shared
+      - path: Contour/Models/TransportMode.swift
+    settings:
+      base:
+        PRODUCT_NAME: ContourWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(CONTOUR_BUNDLE_ID).widgets
+        INFOPLIST_FILE: Config/ContourWidgets-Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Config/ContourWidgets.entitlements
+        SKIP_INSTALL: YES
+schemes:
+  Contour:
+    build:
+      targets:
+        Contour: all
+        ContourWidgets: all
+    run:
+      config: Debug
+    archive:
+      config: Release

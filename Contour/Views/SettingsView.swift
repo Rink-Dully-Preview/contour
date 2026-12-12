@@ -1,0 +1,282 @@
+import CoreLocation
+import CoreMotion
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// Recording, permissions, place naming (with the optional Google key), export and demo data.
+struct SettingsView: View {
+    @Bindable var ui: TimelineUIState
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var googleKey = ""
+    @State private var hasGoogleKey = KeychainStore.googlePlacesKey != nil
+    @State private var shareURLs: [URL] = []
+    @State private var showShare = false
+    @State private var pickFolder = false
+    @State private var frequency: Exporter.Frequency = .off
+    @State private var folderName: String?
+    @State private var message: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                recording
+                permissions
+                naming
+                export
+                timeline
+                demo
+                about
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.black)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showShare) { ActivityView(items: shareURLs) }
+            .fileImporter(isPresented: $pickFolder, allowedContentTypes: [.folder]) { result in
+                if case let .success(url) = result {
+                    do {
+                        try model.exporter.setFolder(url)
+                        folderName = model.exporter.folderName
+                    } catch {
+                        message = "Could not keep access to that folder."
+                    }
+                }
+            }
+            .onAppear {
+                frequency = model.exporter.frequency
+                folderName = model.exporter.folderName
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(.white)
+    }
+
+    // MARK: Sections
+
+    private var recording: some View {
+        Section {
+            Toggle("Record timeline", isOn: Binding(get: { model.trackingEnabled }, set: { model.setTracking($0) }))
+                .disabled(model.isDemo)
+            row("Power engine", model.live.isTracking ? model.live.powerState.title : "Off")
+        } header: {
+            label("Recording")
+        } footer: {
+            Text("GPS works hard only while you move. When you stay put, Contour sleeps and lets iOS wake it with visit and significant-change events.")
+        }
+    }
+
+    private var permissions: some View {
+        Section {
+            HStack {
+                Text("Location")
+                Spacer()
+                Text(locationText).font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+                if model.authorization != .authorizedAlways {
+                    Button(model.authorization == .denied ? "Settings" : "Allow") {
+                        if model.authorization == .denied || model.authorization == .restricted {
+                            openSystemSettings()
+                        } else {
+                            model.requestLocationAccess()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            row("Motion & fitness", motionText)
+            HStack {
+                Text("Photos")
+                Spacer()
+                if model.photosAuthorized {
+                    Text("Connected").font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+                } else {
+                    Button("Connect") { Task { await model.requestPhotos() } }.buttonStyle(.bordered)
+                }
+            }
+            HStack {
+                Text("Health")
+                Spacer()
+                if model.healthConnected {
+                    Text("Connected").font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+                } else {
+                    Button("Connect") { Task { await model.requestHealth() } }
+                        .buttonStyle(.bordered)
+                        .disabled(!HealthService.isAvailable)
+                }
+            }
+        } header: {
+            label("Data sources")
+        } footer: {
+            Text("Everything stays on this iPhone. Contour has no account and no server.")
+        }
+    }
+
+    private var naming: some View {
+        Section {
+            if hasGoogleKey {
+                HStack {
+                    Text("Google Places key")
+                    Spacer()
+                    Text("Saved on this iPhone").font(Theme.mono(11)).foregroundStyle(Theme.secondary)
+                }
+                Button("Remove key", role: .destructive) {
+                    KeychainStore.googlePlacesKey = nil
+                    hasGoogleKey = false
+                }
+            } else {
+                SecureField("Google Places API key (optional)", text: $googleKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(Theme.mono(13))
+                Button("Save key") {
+                    let trimmed = googleKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    KeychainStore.googlePlacesKey = trimmed
+                    googleKey = ""
+                    hasGoogleKey = true
+                }
+                .disabled(googleKey.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        } header: {
+            label("Place names")
+        } footer: {
+            Text("Apple Maps names your stops for free. Add your own Google Places key only if you want Google's names; it is kept in the Keychain and sent only to Google.")
+        }
+    }
+
+    private var export: some View {
+        Section {
+            Button("Export this day (JSON + GPX)") { share(from: ui.day, days: 1) }
+            Button("Export last 30 days") {
+                share(from: Calendar.current.date(byAdding: .day, value: -29, to: Calendar.current.startOfDay(for: Date())) ?? Date(), days: 30)
+            }
+            Picker("Automatic export", selection: $frequency) {
+                ForEach(Exporter.Frequency.allCases) { Text($0.title).tag($0) }
+            }
+            .onChange(of: frequency) { _, f in model.exporter.frequency = f }
+            Button(folderName.map { "Folder: \($0)" } ?? "Choose folder (iCloud Drive…)") { pickFolder = true }
+            if folderName != nil {
+                Button("Use app Documents instead", role: .destructive) {
+                    model.exporter.clearFolder()
+                    folderName = nil
+                }
+            }
+            Button("Export now") {
+                let urls = model.exporter.runScheduledExportIfDue(force: true)
+                message = urls.isEmpty ? "Nothing was written." : "Wrote \(urls.map(\.lastPathComponent).joined(separator: ", "))"
+            }
+            if let last = model.exporter.lastExport {
+                row("Last export", last.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+            }
+            if let message {
+                Text(message).font(Theme.mono(11)).foregroundStyle(Theme.secondary)
+            }
+        } header: {
+            label("Export")
+        } footer: {
+            Text("Scheduled exports run when Contour wakes in the background. Pick a folder in iCloud Drive to keep a copy there.")
+        }
+    }
+
+    private var timeline: some View {
+        Section {
+            Button("Rebuild this day") {
+                model.editor.rebuild(day: ui.day, context: model.stations.classifierContext())
+                message = "Rebuilt \(ui.day.formatted(.dateTime.month(.abbreviated).day())). Edited items were kept."
+            }
+            .disabled(model.isDemo)
+        } header: {
+            label("Timeline")
+        } footer: {
+            Text("Re-runs visit and trip detection for the selected day from its recorded fixes. Items you edited are kept.")
+        }
+    }
+
+    private var demo: some View {
+        Section {
+            Toggle("Demo data", isOn: Binding(get: { model.isDemo }, set: { on in
+                dismiss()
+                model.setDemo(on)
+            }))
+        } header: {
+            label("Demo")
+        } footer: {
+            Text("Shows synthetic days around Shibuya, Shinjuku, Yoyogi Park, Roppongi and a ski day at Happo-one, in a separate in-memory store. Your own timeline is not touched.")
+        }
+    }
+
+    private var about: some View {
+        Section {
+            row("Version", Bundle.main.shortVersion)
+            row("Store", model.isDemo ? "Demo (memory)" : "On device")
+        } header: {
+            label("About")
+        }
+    }
+
+    // MARK: Helpers
+
+    private func label(_ text: String) -> some View {
+        Text(text.uppercased()).font(Theme.mono(10, .medium)).tracking(1.2)
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value).font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+        }
+    }
+
+    private var locationText: String {
+        switch model.authorization {
+        case .authorizedAlways: return "Always"
+        case .authorizedWhenInUse: return "While using"
+        case .denied: return "Denied"
+        case .restricted: return "Restricted"
+        default: return "Not asked"
+        }
+    }
+
+    private var motionText: String {
+        guard MotionEngine.isActivityAvailable else { return "Unavailable" }
+        switch MotionEngine.authorization {
+        case .authorized: return "Allowed"
+        case .denied: return "Denied"
+        case .restricted: return "Restricted"
+        default: return "Asked when recording starts"
+        }
+    }
+
+    private func share(from start: Date, days: Int) {
+        let begin = Calendar.current.startOfDay(for: start)
+        let end = Calendar.current.date(byAdding: .day, value: days, to: begin) ?? begin.addingTimeInterval(Double(days) * 86_400)
+        do {
+            shareURLs = try model.exporter.shareableFiles(from: begin, to: end)
+            showShare = true
+        } catch {
+            message = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+}
+
+/// The system share sheet (save to Files / iCloud Drive, AirDrop, …).
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
