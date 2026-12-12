@@ -33,7 +33,7 @@ struct SegmenterConfig: Sendable {
     var mergeVisitDistance = 120.0
     var mergeTripMaxDuration: TimeInterval = 150
     var mergeTripMaxDistance = 220.0
-    /// A silence at least this long and far inside a trip becomes its own leg (subway, flight).
+    /// A corroborated silence at a stay boundary can become a leg (subway, flight).
     var gapLegMinimumDistance = 600.0
     var gapLegMinimumDuration: TimeInterval = 100
     var maximumAccuracy = 250.0
@@ -57,13 +57,13 @@ enum TimelineSegmenter {
         var cursor = 0
         for stay in stays {
             if stay.start > cursor {
-                drafts += tripDrafts(Array(samples[cursor..<stay.start]), config: config, context: context)
+                drafts += tripDrafts(Array(samples[cursor..<stay.start]), context: context)
             }
             drafts.append(visitDraft(Array(samples[stay.start...stay.end])))
             cursor = stay.end + 1
         }
         if cursor < samples.count {
-            drafts += tripDrafts(Array(samples[cursor...]), config: config, context: context)
+            drafts += tripDrafts(Array(samples[cursor...]), context: context)
         }
         return stitch(insertBoundaryGaps(drafts, config: config, context: context))
     }
@@ -75,8 +75,16 @@ enum TimelineSegmenter {
         for d in drafts {
             if let prev = out.last, let a = prev.samples.last, let b = d.samples.first {
                 let dt = b.timestamp.timeIntervalSince(a.timestamp)
-                if dt >= config.gapLegMinimumDuration && Geo.distance(a, b) >= config.gapLegMinimumDistance {
-                    out.append(gapLeg(from: a, to: b, context: context))
+                if dt >= config.gapLegMinimumDuration, (prev.kind == .visit || d.kind == .visit) {
+                    let distance = Geo.distance(a, b)
+                    let surrounding = Array(prev.samples.suffix(32)) + Array(d.samples.prefix(8))
+                    let cadence = ModeTrack(surrounding).typicalInterval
+                    if distance >= config.gapLegMinimumDistance,
+                       let mode = ActivityClassifier.silentMode(distance: distance, duration: dt,
+                                                                start: a.point, end: b.point, context: context),
+                       mode == .airplane || (cadence > 0 && cadence <= 25 && dt >= 6 * cadence) {
+                        out.append(gapLeg(from: a, to: b, mode: mode))
+                    }
                 }
             }
             out.append(d)
@@ -194,67 +202,21 @@ enum TimelineSegmenter {
                             radius: radius, confidence: 1)
     }
 
-    static func tripDrafts(_ samples: [GeoSample], config: SegmenterConfig,
-                           context: ClassifierContext) -> [SegmentDraft] {
-        guard let first = samples.first else { return [] }
-        // Cut at silent gaps: the fix after the silence owns the gap leg.
-        var drafts: [SegmentDraft] = []
-        var piece: [GeoSample] = [first]
-        for i in 1..<max(1, samples.count) {
-            let a = samples[i - 1], b = samples[i]
-            let dt = b.timestamp.timeIntervalSince(a.timestamp)
-            if dt >= config.gapLegMinimumDuration && Geo.distance(a, b) >= config.gapLegMinimumDistance {
-                if !piece.isEmpty { drafts += modeLegs(piece, context: context) }
-                drafts.append(gapLeg(from: a, to: b, context: context))
-                piece = [b]
-            } else {
-                piece.append(b)
-            }
-        }
-        if !piece.isEmpty { drafts += modeLegs(piece, context: context) }
-        return drafts
-    }
-
-    static func gapLeg(from a: GeoSample, to b: GeoSample, context: ClassifierContext) -> SegmentDraft {
-        let f = SegmentFeatures.compute([a, b])
-        let result = ActivityClassifier.classify(features: f, start: a.point, end: b.point, context: context)
-        return SegmentDraft(kind: .trip, mode: result.mode, start: a.timestamp, end: b.timestamp, samples: [],
-                            center: Geo.interpolate(a.point, b.point, 0.5), radius: 0,
-                            confidence: result.confidence, leadIn: a.point, leadOut: b.point)
-    }
-
-    static func modeLegs(_ piece: [GeoSample], context: ClassifierContext) -> [SegmentDraft] {
-        guard !piece.isEmpty else { return [] }
-        if piece.count < 3 {
-            let r = ActivityClassifier.classify(piece, context: context)
-            return [tripDraft(piece, mode: r.mode == .unknown ? .walking : r.mode, confidence: r.confidence)]
-        }
-        let skiSegments = SkiAnalyzer.segment(piece)
+    static func tripDrafts(_ samples: [GeoSample], context: ClassifierContext) -> [SegmentDraft] {
+        guard !samples.isEmpty else { return [] }
+        let skiSegments = SkiAnalyzer.segment(samples)
         if SkiAnalyzer.looksLikeSkiing(skiSegments) {
-            return skiLegs(piece, skiSegments)
+            return skiLegs(samples, skiSegments)
         }
-        let labels = ActivityClassifier.coarseLabels(piece, context: context)
-        let runs = ActivityClassifier.smooth(labels, samples: piece)
-        var legs: [SegmentDraft] = []
-        for run in runs {
-            let leg = Array(piece[run.start...run.end])
-            let allowed = ActivityClassifier.members(of: run.label)
-            var mode = allowed[0]
-            var confidence = 0.5
-            if allowed.count > 1 || run.label == .still {
-                let f = SegmentFeatures.compute(leg)
-                let scores = ActivityClassifier.scores(for: f, start: leg.first?.point, end: leg.last?.point,
-                                                       context: context)
-                let total = allowed.reduce(0) { $0 + (scores[$1] ?? 0) }
-                if let best = allowed.max(by: { (scores[$0] ?? 0) < (scores[$1] ?? 0) }), (scores[best] ?? 0) > 0 {
-                    mode = best
-                    confidence = total > 0 ? (scores[best] ?? 0) / total : 0.5
-                }
-                if run.label == .still { mode = runs.count == 1 ? .unknown : .walking }
-            }
-            legs.append(tripDraft(leg, mode: mode, confidence: confidence))
+        return ModeDecoder.decode(samples, context: context).map { leg in
+            tripDraft(Array(samples[leg.range]), mode: leg.mode, confidence: leg.confidence)
         }
-        return legs
+    }
+
+    static func gapLeg(from a: GeoSample, to b: GeoSample, mode: TransportMode) -> SegmentDraft {
+        SegmentDraft(kind: .trip, mode: mode, start: a.timestamp, end: b.timestamp, samples: [],
+                     center: Geo.interpolate(a.point, b.point, 0.5), radius: 0,
+                     confidence: 0.35, leadIn: a.point, leadOut: b.point)
     }
 
     static func skiLegs(_ piece: [GeoSample], _ segments: [SkiSegment]) -> [SegmentDraft] {
@@ -296,7 +258,7 @@ enum TimelineSegmenter {
         var out: [SegmentDraft] = []
         for d in drafts {
             if var last = out.last, last.kind == .trip, d.kind == .trip, last.mode == d.mode,
-               !d.mode.isSki, d.mode != .subway {
+               !d.mode.isSki, !last.samples.isEmpty, !d.samples.isEmpty {
                 last.samples += d.samples
                 last.end = d.end
                 last.confidence = (last.confidence + d.confidence) / 2

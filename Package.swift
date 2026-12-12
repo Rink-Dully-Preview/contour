@@ -19,6 +19,8 @@ let package = Package(
                 "Engine/GoogleTimelineConverter.swift",
                 "Engine/KalmanFilter.swift",
                 "Engine/ActivityClassifier.swift",
+                "Engine/ModeEvidence.swift",
+                "Engine/ModeDecoder.swift",
                 "Engine/TimelineSegmenter.swift",
                 "Engine/SkiAnalyzer.swift",
                 "Engine/PlaceClusterer.swift",
