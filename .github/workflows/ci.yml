@@ -61,9 +61,25 @@ jobs:
           name: screenshots
           path: shots
           if-no-files-found: ignore
+      - name: Build for iPhone (unsigned, for Sideloadly)
+        run: |
+          set -o pipefail
+          xcodebuild -project Contour.xcodeproj -scheme Contour -sdk iphoneos \
+            -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 \
+            | tee device.log | grep -E "error:|\*\* BUILD" | head -100
+          mkdir -p ipa/Payload
+          cp -R build-device/Build/Products/Release-iphoneos/Contour.app ipa/Payload/
+          (cd ipa && zip -qry ../Contour.ipa Payload)
+          ls -l Contour.ipa
+      - name: Upload the iPhone install file
+        uses: actions/upload-artifact@v4
+        with:
+          name: Contour-ipa
+          path: Contour.ipa
       - name: Package the project
         run: |
-          rm -rf build shots build.log
+          rm -rf build shots build.log build-device ipa Contour.ipa device.log
           cd .. && ditto -c -k --keepParent "$(basename "$GITHUB_WORKSPACE")" Contour-Xcode-project.zip
           mv Contour-Xcode-project.zip "$GITHUB_WORKSPACE/"
       - uses: actions/upload-artifact@v4

@@ -22,6 +22,16 @@ Every push to `main` runs `.github/workflows/ci.yml` on GitHub's macOS runners: 
 for the simulator, captures screenshots of the demo data and uploads `Contour-Xcode-project.zip` (the generated
 project, ready to open on any Mac).
 
+## On an iPhone without a Mac (Sideloadly)
+
+CI also builds an unsigned iPhone app, `Contour.ipa` (artifact **Contour-ipa**). On Windows or macOS, install
+[Sideloadly](https://sideloadly.io) and the Apple device drivers it asks for, connect the iPhone by USB, drag
+`Contour.ipa` into Sideloadly, enter your Apple ID and press Start. Sideloadly signs it with your free account.
+On the iPhone, trust your Apple ID under Settings → General → VPN & Device Management, and turn on Settings →
+Privacy & Security → Developer Mode. A free account's signature lasts seven days; Sideloadly can refresh it
+automatically over Wi-Fi. Signed this way the app has no App Group or HealthKit entitlements, so widgets show no
+data and Health can't connect; recording, the map and the Google Timeline import work.
+
 ## First run
 
 - Settings → Record timeline, then allow location **Always** when iOS asks (it asks for "While using" first).
