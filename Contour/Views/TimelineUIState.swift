@@ -210,6 +210,8 @@ final class TimelineUIState {
     var showFog = UserDefaults.standard.bool(forKey: AppSettings.fogVisible)
     var is3D = true
     var visibleRegion: MKCoordinateRegion?
+    /// 0: every route one blue (zoomed out); 1: transport colours (zoomed in). See `ContourMapView.colorAmount`.
+    var routeColorAmount: Double = 0
     var showSettings = false
     var showCalendar = false
     var profileMetric: ProfileMetric = .elevation
@@ -225,13 +227,10 @@ final class TimelineUIState {
     @ObservationIgnored private var lastMove = Date.distantPast
     @ObservationIgnored private var settleWatch: Task<Void, Never>?
 
-    /// How the camera flies between framings. MapKit anchors an animated camera to the ground height under the
-    /// camera it starts from, so a flight from a valley-level overview to a ski run 560 m higher lands with the run
-    /// 170 pt too high. Keyframes set the camera frame by frame (each frame anchored where it is); `nudge` keeps
-    /// MapKit's own animation and re-anchors with a tiny second move once the camera has settled.
-    enum FlightStyle: String { case keyframes, nudge }
-    @ObservationIgnored var flightStyle: FlightStyle = .keyframes
     /// A programmatic camera move: the map flies to `target` with keyframes whenever `id` changes.
+    /// MapKit anchors its own animated camera to the ground height under the camera it starts from, so a flight
+    /// from a valley-level overview to a ski run 560 m higher landed with the run 170 pt too high (run 9).
+    /// Keyframes set the camera frame by frame, each frame anchored where it is (about 50 pt left in run 10).
     struct Flight: Equatable {
         var id = 0
         var target: MapCamera?
@@ -256,7 +255,6 @@ final class TimelineUIState {
         var at: Date
         var corrected = false
         var retries = 0
-        var nudged = false
     }
     private let animator = ProgressAnimator()
 
@@ -342,25 +340,16 @@ final class TimelineUIState {
         }
     }
 
-    /// Flies the map to `target` (see `FlightStyle`).
+    /// Flies the map to `target` (see `Flight`).
     private func move(to target: MapCamera) {
         flightEnds = Date().addingTimeInterval(Self.flightDuration)
-        switch flightStyle {
-        case .keyframes:
-            // Still framing itself automatically (the first framing after launch): take over without a flight,
-            // or MapKit would frame its content again whenever it changes.
-            if camera.camera == nil, !camera.positionedByUser {
-                camera = .camera(target)
-                return
-            }
-            flight = Flight(id: flight.id + 1, target: target)
-        case .nudge:
-            // MapKit ignores a position equal to the one it already holds, even when an interrupted animation left
-            // the map somewhere else, so an unchanged target is moved by a few centimetres.
-            var target = target
-            if camera.camera == target { target.distance += 0.05 }
-            withAnimation(Theme.spring) { camera = .camera(target) }
+        // Still framing itself automatically (the first framing after launch): take over without a flight,
+        // or MapKit would frame its content again whenever it changes.
+        if camera.camera == nil, !camera.positionedByUser {
+            camera = .camera(target)
+            return
         }
+        flight = Flight(id: flight.id + 1, target: target)
     }
 
     func scrub(to index: Int?, in geometry: RouteGeometry) {
@@ -478,14 +467,6 @@ final class TimelineUIState {
         let missed = abs(actual.distance / asked.distance - 1) > 0.04 || offset > asked.distance * 0.03
         if missed, !flattened, last.retries < 2 {
             last.retries += 1
-            last.at = Date()
-            lastFraming = last
-            move(to: asked)
-            return
-        }
-        // Re-anchor to the ground under the new centre (see `FlightStyle`).
-        if flightStyle == .nudge, last.pitch > 0, !last.nudged {
-            last.nudged = true
             last.at = Date()
             lastFraming = last
             move(to: asked)

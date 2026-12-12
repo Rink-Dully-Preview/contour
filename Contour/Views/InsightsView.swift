@@ -35,11 +35,11 @@ struct InsightsView: View {
                     Text(title).font(Theme.sans(22, .semibold))
                     HStack(alignment: .lastTextBaseline, spacing: 6) {
                         CountUpTicker(value: insights.totalDistance / 1_000, format: { String(format: "%.1f", $0) },
-                                      font: Theme.mono(46, .semibold))
-                        Text("km moved").font(Theme.mono(13)).foregroundStyle(Theme.secondary)
+                                      font: Theme.num(46, .semibold))
+                        Text("km moved").font(Theme.num(13)).foregroundStyle(Theme.secondary)
                     }
                     Text("\(insights.activeDays) active days · \(insights.placeCount) places · \(insights.newPlaces) new")
-                        .font(Theme.mono(11))
+                        .font(Theme.num(11))
                         .foregroundStyle(Theme.secondary)
                 }
 
@@ -51,14 +51,14 @@ struct InsightsView: View {
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                        AxisValueLabel().font(Theme.mono(9)).foregroundStyle(Theme.tertiary)
+                        AxisValueLabel().font(Theme.num(9)).foregroundStyle(Theme.tertiary)
                     }
                 }
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                         AxisValueLabel(format: period == .month ? Date.FormatStyle.dateTime.day()
                                                          : Date.FormatStyle.dateTime.month(.narrow))
-                            .font(Theme.mono(9)).foregroundStyle(Theme.tertiary)
+                            .font(Theme.num(9)).foregroundStyle(Theme.tertiary)
                     }
                 }
                 .frame(height: 110)
@@ -75,8 +75,8 @@ struct InsightsView: View {
                         HStack {
                             Text(p.name).font(Theme.sans(14, .medium)).lineLimit(1)
                             Spacer()
-                            Text("\(p.visits)×").font(Theme.mono(11)).foregroundStyle(Theme.tertiary)
-                            Text(Format.duration(p.duration)).font(Theme.mono(12)).monospacedDigit()
+                            Text("\(p.visits)×").font(Theme.num(11)).foregroundStyle(Theme.tertiary)
+                            Text(Format.duration(p.duration)).font(Theme.num(12)).monospacedDigit()
                         }
                         .padding(.vertical, 8)
                         Hairline()
@@ -166,7 +166,7 @@ struct InsightsView: View {
     private func figure(_ label: String, _ value: Double, _ format: @escaping (Double) -> String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             InstrumentLabel(text: label)
-            Ticker(value: value, format: format, font: Theme.mono(18, .semibold))
+            Ticker(value: value, format: format, font: Theme.num(18, .semibold))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -176,8 +176,8 @@ struct InsightsView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(label).font(Theme.sans(13)).foregroundStyle(Theme.secondary)
                 Spacer()
-                Text(value).font(Theme.mono(13, .medium))
-                Text(detail).font(Theme.mono(11)).foregroundStyle(Theme.tertiary)
+                Text(value).font(Theme.num(13, .medium))
+                Text(detail).font(Theme.num(11)).foregroundStyle(Theme.tertiary)
             }
             .padding(.vertical, 8)
             Hairline()
@@ -197,8 +197,8 @@ struct ModeBar: View {
                     .frame(width: 18)
                 Text(total.mode.title).font(Theme.sans(13, .medium))
                 Spacer()
-                Text(Format.duration(total.duration)).font(Theme.mono(11)).foregroundStyle(Theme.tertiary)
-                Text(Format.distance(total.distance)).font(Theme.mono(12, .medium)).monospacedDigit()
+                Text(Format.duration(total.duration)).font(Theme.num(11)).foregroundStyle(Theme.tertiary)
+                Text(Format.distance(total.distance)).font(Theme.num(12, .medium)).monospacedDigit()
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {

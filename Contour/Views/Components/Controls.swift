@@ -79,9 +79,9 @@ struct StatCell: View {
         VStack(alignment: .leading, spacing: 4) {
             InstrumentLabel(text: label)
             if let placeholder {
-                Text(placeholder).font(Theme.mono(16, .medium)).foregroundStyle(Theme.tertiary)
+                Text(placeholder).font(Theme.num(16, .medium)).foregroundStyle(Theme.tertiary)
             } else {
-                Ticker(value: value, format: format, font: Theme.mono(16, .medium))
+                Ticker(value: value, format: format, font: Theme.num(16, .medium))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

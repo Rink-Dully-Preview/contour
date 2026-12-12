@@ -35,7 +35,7 @@ struct SkiDayCard: View {
                     .foregroundStyle(TransportMode.skiing.color)
                 InstrumentLabel(text: "Ski day")
                 Spacer()
-                Text("TOP \(Int(topAltitude.rounded())) M").font(Theme.mono(10, .medium)).foregroundStyle(Theme.tertiary)
+                Text("TOP \(Int(topAltitude.rounded())) M").font(Theme.num(10, .medium)).foregroundStyle(Theme.tertiary)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 16) {
                 GridRow {
@@ -51,10 +51,10 @@ struct SkiDayCard: View {
                 rhythm
             }
             HStack(spacing: 12) {
-                Text("\(lifts.count) lifts · \(Format.duration(liftTime))").font(Theme.mono(11))
+                Text("\(lifts.count) lifts · \(Format.duration(liftTime))").font(Theme.num(11))
                 Spacer()
                 Text("\(lifts.filter { $0.detail == "Gondola" }.count) gondola · \(lifts.filter { $0.detail == "Chairlift" }.count) chair")
-                    .font(Theme.mono(10))
+                    .font(Theme.num(10))
                     .foregroundStyle(Theme.tertiary)
             }
             .foregroundStyle(Theme.secondary)
@@ -87,11 +87,11 @@ struct SkiDayCard: View {
         VStack(alignment: .leading, spacing: 5) {
             InstrumentLabel(text: label)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                CountUpTicker(value: value, format: format, font: Theme.mono(26, .semibold))
+                CountUpTicker(value: value, format: format, font: Theme.num(26, .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 if let unit {
-                    Text(unit).font(Theme.mono(11, .medium)).foregroundStyle(Theme.secondary)
+                    Text(unit).font(Theme.num(11, .medium)).foregroundStyle(Theme.secondary)
                 }
             }
         }

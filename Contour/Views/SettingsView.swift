@@ -77,7 +77,7 @@ struct SettingsView: View {
             HStack {
                 Text("Location")
                 Spacer()
-                Text(locationText).font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+                Text(locationText).font(Theme.num(12)).foregroundStyle(Theme.secondary)
                 if model.authorization != .authorizedAlways {
                     Button(model.authorization == .denied ? "Settings" : "Allow") {
                         if model.authorization == .denied || model.authorization == .restricted {
@@ -94,7 +94,7 @@ struct SettingsView: View {
                 Text("Photos")
                 Spacer()
                 if model.photosAuthorized {
-                    Text("Connected").font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+                    Text("Connected").font(Theme.num(12)).foregroundStyle(Theme.secondary)
                 } else {
                     Button("Connect") { Task { await model.requestPhotos() } }.buttonStyle(.bordered)
                 }
@@ -103,7 +103,7 @@ struct SettingsView: View {
                 Text("Health")
                 Spacer()
                 if model.healthConnected {
-                    Text("Connected").font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+                    Text("Connected").font(Theme.num(12)).foregroundStyle(Theme.secondary)
                 } else {
                     Button("Connect") { Task { await model.requestHealth() } }
                         .buttonStyle(.bordered)
@@ -123,7 +123,7 @@ struct SettingsView: View {
                 HStack {
                     Text("Google Places key")
                     Spacer()
-                    Text("Saved on this iPhone").font(Theme.mono(11)).foregroundStyle(Theme.secondary)
+                    Text("Saved on this iPhone").font(Theme.num(11)).foregroundStyle(Theme.secondary)
                 }
                 Button("Remove key", role: .destructive) {
                     KeychainStore.googlePlacesKey = nil
@@ -133,7 +133,7 @@ struct SettingsView: View {
                 SecureField("Google Places API key (optional)", text: $googleKey)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .font(Theme.mono(13))
+                    .font(Theme.num(13))
                 Button("Save key") {
                     let trimmed = googleKey.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
@@ -175,7 +175,7 @@ struct SettingsView: View {
                 row("Last export", last.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
             }
             if let message {
-                Text(message).font(Theme.mono(11)).foregroundStyle(Theme.secondary)
+                Text(message).font(Theme.num(11)).foregroundStyle(Theme.secondary)
             }
         } header: {
             label("Export")
@@ -223,14 +223,14 @@ struct SettingsView: View {
     // MARK: Helpers
 
     private func label(_ text: String) -> some View {
-        Text(text.uppercased()).font(Theme.mono(10, .medium)).tracking(1.2)
+        Text(text.uppercased()).font(Theme.num(10, .medium)).tracking(1.2)
     }
 
     private func row(_ title: String, _ value: String) -> some View {
         HStack {
             Text(title)
             Spacer()
-            Text(value).font(Theme.mono(12)).foregroundStyle(Theme.secondary)
+            Text(value).font(Theme.num(12)).foregroundStyle(Theme.secondary)
         }
     }
 

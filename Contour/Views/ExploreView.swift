@@ -25,9 +25,9 @@ struct ExploreView: View {
                 }
                 HStack(spacing: 0) {
                     figure("Explored", Ticker(value: fog.exploredArea / 1_000_000, format: { String(format: "%.2f km²", $0) },
-                                              font: Theme.mono(18, .semibold)))
-                    figure("Cells", Ticker(value: Double(fog.cells.count), format: Fmt.integer, font: Theme.mono(18, .semibold)))
-                    figure("Districts", Ticker(value: Double(stats.count), format: Fmt.integer, font: Theme.mono(18, .semibold)))
+                                              font: Theme.num(18, .semibold)))
+                    figure("Cells", Ticker(value: Double(fog.cells.count), format: Fmt.integer, font: Theme.num(18, .semibold)))
+                    figure("Districts", Ticker(value: Double(stats.count), format: Fmt.integer, font: Theme.num(18, .semibold)))
                 }
                 InstrumentLabel(text: "By ward / city")
                 VStack(spacing: 0) {
@@ -43,7 +43,7 @@ struct ExploreView: View {
                         .foregroundStyle(Theme.secondary)
                 }
                 Text("Cells are about 60 m across. Ward areas for Tokyo's 23 wards are built in; other areas are estimated (≈).")
-                    .font(Theme.mono(10))
+                    .font(Theme.num(10))
                     .foregroundStyle(Theme.tertiary)
             }
             .padding(.horizontal, 18)
@@ -77,9 +77,9 @@ struct LocalityRow: View {
                 Spacer()
                 if let f = stat.fraction {
                     Ticker(value: f * 100, format: { (stat.isApproximate ? "≈" : "") + String(format: "%.2f%%", $0) },
-                           font: Theme.mono(14, .semibold))
+                           font: Theme.num(14, .semibold))
                 } else {
-                    Text("—").font(Theme.mono(14)).foregroundStyle(Theme.tertiary)
+                    Text("—").font(Theme.num(14)).foregroundStyle(Theme.tertiary)
                 }
             }
             GeometryReader { geo in
@@ -90,7 +90,7 @@ struct LocalityRow: View {
                 }
             }
             .frame(height: 2)
-            Text(areaText).font(Theme.mono(10)).foregroundStyle(Theme.tertiary)
+            Text(areaText).font(Theme.num(10)).foregroundStyle(Theme.tertiary)
         }
         .padding(.vertical, 12)
     }

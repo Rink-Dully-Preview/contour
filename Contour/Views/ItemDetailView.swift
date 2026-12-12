@@ -77,7 +77,7 @@ struct ItemDetailView: View {
                 .buttonStyle(.plain)
                 Spacer()
                 if item.isUserEdited {
-                    Text("EDITED").font(Theme.mono(9, .medium)).foregroundStyle(Theme.tertiary)
+                    Text("EDITED").font(Theme.num(9, .medium)).foregroundStyle(Theme.tertiary)
                 }
             }
             HStack(alignment: .center, spacing: 10) {
@@ -101,7 +101,7 @@ struct ItemDetailView: View {
                     Text("visit \(place.visitCount)")
                 }
             }
-            .font(Theme.mono(12))
+            .font(Theme.num(12))
             .monospacedDigit()
             .foregroundStyle(Theme.secondary)
         }
@@ -210,7 +210,7 @@ struct ItemDetailView: View {
                 Text("\(item.samples.count) fixes · confidence \(Int(item.confidence * 100))%")
             }
         }
-        .font(Theme.mono(10))
+        .font(Theme.num(10))
         .foregroundStyle(Theme.tertiary)
     }
 }

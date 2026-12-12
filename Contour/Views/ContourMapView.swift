@@ -59,7 +59,8 @@ struct ContourMapView: View {
             // camera in this safe area, which CameraFraming takes into account (`Window.principal`).
             .safeAreaPadding(.bottom, ui.mapBottomInset)
             // Programmatic flights: one spring (response 0.36 s, damping 0.86) on every camera property, turning
-            // the shorter way round (see TimelineUIState.FlightStyle).
+            // the shorter way round. Keyframes set the camera frame by frame, so 3D terrain anchors each frame at
+            // the ground under it (see TimelineUIState.Flight).
             .mapCameraKeyframeAnimator(trigger: ui.flight) { start in
                 let end = ui.flight.target ?? start
                 let spring = Spring(response: 0.36, dampingRatio: 0.86)
@@ -85,6 +86,10 @@ struct ContourMapView: View {
                 ui.visibleRegion = context.region
                 refreshFog()
             }
+            .onMapCameraChange(frequency: .continuous) { context in
+                let amount = Self.colorAmount(distance: context.camera.distance)
+                if amount != ui.routeColorAmount { ui.routeColorAmount = amount }
+            }
             .onTapGesture { point in
                 handleTap(at: point, proxy: proxy)
             }
@@ -103,15 +108,29 @@ struct ContourMapView: View {
                          showsTraffic: false)
     }
 
-    /// Every route is two strokes on the same smoothed curve: a soft wide glow under a crisp core.
+    /// How much transport colour the routes show: 0 (one blue, like Google Timeline) with the camera 12 km or
+    /// more away, 1 (each mode's own colour) from 3.5 km in, in quarter steps so the map redraws only five times
+    /// on the way.
+    static func colorAmount(distance: Double) -> Double {
+        let far = 12_000.0, near = 3_500.0
+        let t = (log(far) - log(max(distance, 1))) / (log(far) - log(near))
+        return (min(1, max(0, t)) * 4).rounded() / 4
+    }
+
+    /// Every route is two strokes on the same smoothed curve. Zoomed out: a blue core on a darker blue rim.
+    /// Zoomed in: the transport colour with a soft glow (see `colorAmount`).
     @MapContentBuilder
     private func route(for item: TimelineItem) -> some MapContent {
         let g = ui.geometry(for: item)
         let dimmed = ui.selectedID != nil
+        let t = ui.routeColorAmount
+        let core = Theme.routeBlue.mix(with: item.mode.color, by: t)
+        let under = Theme.routeCasing.mix(with: item.mode.color, by: t)
+        let underOpacity = (dimmed ? 0.3 : 1) * (0.9 + (0.22 - 0.9) * t)
         MapPolyline(coordinates: g.display)
-            .stroke(item.mode.color.opacity(dimmed ? 0.07 : 0.22), style: Self.glow(width: 10))
+            .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 3.5 * t))
         MapPolyline(coordinates: g.display)
-            .stroke(item.mode.color.opacity(dimmed ? 0.32 : 1), style: Self.core(width: 2.6, mode: item.mode))
+            .stroke(core.opacity(dimmed ? 0.32 : 1), style: Self.core(width: 3 - 0.4 * t, mode: item.mode))
     }
 
     /// The selected trip on top of the others: its whole curve as a faint ghost, and the glow and core drawing in

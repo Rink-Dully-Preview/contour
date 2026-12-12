@@ -16,11 +16,6 @@ struct MapTimelineView: View {
         if model.launchScreen != nil {
             ui.showFog = false
             ui.logsCameras = true
-            // Screenshot runs can compare the two ways of flying the camera.
-            if let style = UserDefaults.standard.string(forKey: "ContourFlights")
-                .flatMap({ TimelineUIState.FlightStyle(rawValue: $0) }) {
-                ui.flightStyle = style
-            }
         }
         _ui = State(initialValue: ui)
     }
@@ -227,10 +222,10 @@ struct LiveChip: View {
                 .lineLimit(1)
             if live.isTracking {
                 Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) },
-                       font: Theme.mono(10, .medium), color: Theme.secondary)
+                       font: Theme.num(10, .medium), color: Theme.secondary)
             } else if let detail {
                 Text(detail)
-                    .font(Theme.mono(9, .medium))
+                    .font(Theme.num(9, .medium))
                     .foregroundStyle(Theme.tertiary)
                     .lineLimit(1)
             }
@@ -272,7 +267,7 @@ struct SheetHeader: View {
                 Button { ui.showCalendar = true } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(Theme.sans(20, .semibold)).foregroundStyle(Theme.primary)
-                        Text(subtitle).font(Theme.mono(10, .medium)).foregroundStyle(Theme.tertiary)
+                        Text(subtitle).font(Theme.num(10, .medium)).foregroundStyle(Theme.tertiary)
                     }
                 }
                 .buttonStyle(.plain)
@@ -334,12 +329,12 @@ struct LiveStrip: View {
                 Text(live.placeName ?? "Here").font(Theme.sans(13, .semibold)).lineLimit(1)
             }
             if let since = live.since {
-                Text("since \(Theme.clock(since))").font(Theme.mono(11)).foregroundStyle(Theme.tertiary)
+                Text("since \(Theme.clock(since))").font(Theme.num(11)).foregroundStyle(Theme.tertiary)
             }
             Spacer()
-            Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) }, font: Theme.mono(12, .medium))
+            Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) }, font: Theme.num(12, .medium))
             Ticker(value: live.todayDistance / 1_000, format: { String(format: "%.2f km", $0) },
-                   font: Theme.mono(12, .medium), color: Theme.secondary)
+                   font: Theme.num(12, .medium), color: Theme.secondary)
         }
         .foregroundStyle(Theme.primary)
         .padding(.vertical, 9)

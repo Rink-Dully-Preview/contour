@@ -71,7 +71,7 @@ struct TimelineRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             Text(Theme.clock(item.startDate))
-                .font(Theme.mono(11, .medium))
+                .font(Theme.num(11, .medium))
                 .monospacedDigit()
                 .foregroundStyle(isSelected ? Theme.primary : Theme.tertiary)
                 .frame(width: 46, alignment: .leading)
@@ -118,14 +118,14 @@ struct TimelineRow: View {
                 .lineLimit(1)
                 .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
             HStack(spacing: 6) {
-                Text(Format.duration(item.duration)).font(Theme.mono(12)).monospacedDigit()
+                Text(Format.duration(item.duration)).font(Theme.num(12)).monospacedDigit()
                 if let locality = item.place?.locality {
-                    Text("·").font(Theme.mono(12))
+                    Text("·").font(Theme.num(12))
                     Text(locality).font(Theme.sans(12)).lineLimit(1)
                 }
                 if !item.photoIDs.isEmpty {
                     Image(systemName: "photo").font(.system(size: 10))
-                    Text("\(item.photoIDs.count)").font(Theme.mono(11)).monospacedDigit()
+                    Text("\(item.photoIDs.count)").font(Theme.num(11)).monospacedDigit()
                 }
             }
             .foregroundStyle(Theme.secondary)
@@ -137,10 +137,10 @@ struct TimelineRow: View {
             HStack(spacing: 6) {
                 Text(item.title)
                     .font(Theme.sans(15, .semibold))
-                    .foregroundStyle(item.mode == .walking ? Theme.primary : item.mode.color)
+                    .foregroundStyle(Theme.primary)
                     .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
                 if item.confidence < 0.42 && !item.isUserEdited {
-                    Text("?").font(Theme.mono(11, .bold)).foregroundStyle(Theme.tertiary)
+                    Text("?").font(Theme.num(11, .bold)).foregroundStyle(Theme.tertiary)
                 }
             }
             HStack(spacing: 10) {
@@ -152,7 +152,7 @@ struct TimelineRow: View {
                     Text(Format.speedKmh(item.averageSpeed))
                 }
             }
-            .font(Theme.mono(12))
+            .font(Theme.num(12))
             .monospacedDigit()
             .foregroundStyle(Theme.secondary)
         }
@@ -185,7 +185,8 @@ struct Spine: View {
     }
 
     private var lineColor: Color {
-        item.isTrip ? item.mode.color.opacity(isSelected ? 1 : 0.7) : Color.white.opacity(0.2)
+        // One blue for every trip, like the zoomed-out map; the selected trip shows its transport colour.
+        item.isTrip ? (isSelected ? item.mode.color : Theme.routeBlue.opacity(0.75)) : Color.white.opacity(0.2)
     }
 
     private var lineWidth: CGFloat { item.isTrip ? 2 : 1 }
@@ -194,7 +195,7 @@ struct Spine: View {
         if item.isVisit {
             VisitDot(selected: isSelected, size: 10)
         } else {
-            ModeGlyph(mode: item.mode, size: 22)
+            ModeGlyph(mode: item.mode, size: 22, tint: isSelected ? item.mode.color : Theme.routeBlue)
         }
     }
 }

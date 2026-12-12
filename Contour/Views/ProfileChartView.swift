@@ -63,10 +63,10 @@ struct ProfileChartView: View {
         let safe = min(max(0, i), max(0, geometry.points.count - 1))
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
             reading("Elev", Ticker(value: geometry.displayAltitudes[safe], format: Fmt.meters,
-                                   font: Theme.mono(15, .medium)))
-            reading("Speed", Ticker(value: geometry.displaySpeeds[safe], format: Fmt.kmh, font: Theme.mono(15, .medium)))
-            reading("Dist", Ticker(value: geometry.cumulative[safe], format: Fmt.km, font: Theme.mono(15, .medium)))
-            reading("Time", Text(Theme.clockSeconds(geometry.times[safe])).font(Theme.mono(15, .medium)).monospacedDigit())
+                                   font: Theme.num(15, .medium)))
+            reading("Speed", Ticker(value: geometry.displaySpeeds[safe], format: Fmt.kmh, font: Theme.num(15, .medium)))
+            reading("Dist", Ticker(value: geometry.cumulative[safe], format: Fmt.km, font: Theme.num(15, .medium)))
+            reading("Time", Text(Theme.clockSeconds(geometry.times[safe])).font(Theme.num(15, .medium)).monospacedDigit())
         }
         .opacity(ui.scrubIndex == nil ? 0.55 : 1)
     }
@@ -107,13 +107,13 @@ struct ProfileChartView: View {
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { _ in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                AxisValueLabel().font(Theme.mono(9)).foregroundStyle(Theme.tertiary)
+                AxisValueLabel().font(Theme.num(9)).foregroundStyle(Theme.tertiary)
             }
         }
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                AxisValueLabel().font(Theme.mono(9)).foregroundStyle(Theme.tertiary)
+                AxisValueLabel().font(Theme.num(9)).foregroundStyle(Theme.tertiary)
             }
         }
         .frame(height: 132)

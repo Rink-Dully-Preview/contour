@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     /// so tracking resumes without the UI.
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        AppFont.register()
         MainActor.assumeIsolated {
             AppModel.shared.bootstrap()
         }
@@ -27,7 +28,7 @@ struct ContourApp: App {
                 .environment(model)
                 .modelContainer(model.container)
                 .preferredColorScheme(.dark)
-                .tint(.white)
+                .tint(Theme.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

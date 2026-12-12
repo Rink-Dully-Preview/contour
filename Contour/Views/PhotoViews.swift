@@ -55,7 +55,7 @@ struct PhotoViewer: View {
                     .padding(.horizontal, 14)
                     .onTapGesture(perform: onClose)
                 Text(id.hasPrefix("demo:") ? "DEMO PHOTO" : "TAP TO CLOSE")
-                    .font(Theme.mono(10, .medium))
+                    .font(Theme.num(10, .medium))
                     .foregroundStyle(Theme.tertiary)
                 Spacer()
             }

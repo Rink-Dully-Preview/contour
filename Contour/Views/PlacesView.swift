@@ -85,13 +85,13 @@ struct PlaceRow: View {
                         Text("last \(last.formatted(.dateTime.month(.abbreviated).day()))")
                     }
                 }
-                .font(Theme.mono(11))
+                .font(Theme.num(11))
                 .monospacedDigit()
                 .foregroundStyle(Theme.secondary)
             }
             Spacer()
             if let locality = place.locality {
-                Text(locality.uppercased()).font(Theme.mono(9, .medium)).foregroundStyle(Theme.tertiary)
+                Text(locality.uppercased()).font(Theme.num(9, .medium)).foregroundStyle(Theme.tertiary)
             }
         }
         .padding(.vertical, 12)
