@@ -66,3 +66,15 @@ their ~500 m parent tile (reverse geocoded slowly), against built-in areas for T
 
 A closed visit joins the known place whose cluster it falls in (user-named places win ties). Renaming a visit names its
 place and relinks other visits in the same cluster, so later visits are named automatically.
+
+## Google Timeline import (`GoogleTimelineParser`, `GoogleTimelineConverter`, `TimelineImporter`)
+
+Reads the phone export from Google Maps (Android `Timeline.json` with `semanticSegments` and `rawSignals`; iPhone
+`location-history.json`, a top-level array with `geo:` strings) and Google Takeout (`Records.json`, `Semantic Location
+History/YYYY/*.json`), detected by content. Large arrays are scanned element by element, so memory stays near one
+record plus the output (200k records parse in under 3 s on Linux). Google's visits and activities define the timeline
+where present; raw fixes inside an activity become its path, and stretches covered only by raw fixes go through
+`TimelineSegmenter`. A trip's mode fuses Google's label (a prior that weakens as the path gets denser) with
+`ActivityClassifier`, and labels that break physics are overruled. `TimelineImporter` saves in batches, skips anything
+that overlaps stored items (so a second import adds nothing), links visits to known places, names Home/Work and
+Takeout places from Google, and names the rest in the background (at most 300 lookups per import).

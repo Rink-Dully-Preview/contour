@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var frequency: Exporter.Frequency = .off
     @State private var folderName: String?
     @State private var message: String?
+    @State private var pickImport = false
 
     var body: some View {
         NavigationStack {
@@ -24,6 +25,7 @@ struct SettingsView: View {
                 recording
                 permissions
                 naming
+                importing
                 export
                 timeline
                 demo
@@ -55,7 +57,7 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(.white)
+        .tint(Theme.accent)
     }
 
     // MARK: Sections
@@ -198,6 +200,59 @@ struct SettingsView: View {
         }
     }
 
+    private var importing: some View {
+        Section {
+            Button {
+                pickImport = true
+            } label: {
+                Label("Import Google Timeline", systemImage: "square.and.arrow.down")
+            }
+            .disabled(model.isDemo || model.importer.isRunning)
+            // Its own view: two file importers on one view would cancel each other out.
+            .fileImporter(isPresented: $pickImport, allowedContentTypes: [.json, .folder],
+                          allowsMultipleSelection: true) { result in
+                if case let .success(urls) = result { model.importer.start(urls, model: model) }
+            }
+            importStatus
+        } header: {
+            label("Import")
+        } footer: {
+            Text(model.isDemo
+                 ? "Turn off demo data to import into your own timeline."
+                 : "In Google Maps on your phone, open Settings and choose Export Timeline data (under Personal content on iPhone, Location & privacy on Android), then pick the file here. Google Takeout's Records.json or its Semantic Location History folder work too. Anything that overlaps your own recordings is skipped.")
+        }
+    }
+
+    @ViewBuilder private var importStatus: some View {
+        switch model.importer.phase {
+        case .idle:
+            EmptyView()
+        case let .reading(fraction):
+            ProgressView(value: fraction) { Text("Reading the export").font(Theme.sans(13)) }
+        case .sorting:
+            ProgressView { Text("Working out visits and trips").font(Theme.sans(13)) }
+        case let .saving(fraction):
+            ProgressView(value: fraction) { Text("Adding to your timeline").font(Theme.sans(13)) }
+        case let .done(summary):
+            Text(Self.describe(summary)).font(Theme.sans(13)).foregroundStyle(Theme.secondary)
+        case let .failed(reason):
+            Text(reason).font(Theme.sans(13)).foregroundStyle(Color(hex: 0xF87171))
+        }
+    }
+
+    static func describe(_ s: TimelineImporter.Summary) -> String {
+        guard s.visits + s.trips > 0 else {
+            return s.skipped > 0 ? "Nothing new: all \(s.skipped) items are already in your timeline." : "No visits or trips in that export."
+        }
+        var text = "Added \(s.visits.formatted()) visits and \(s.trips.formatted()) trips"
+        if let first = s.first, let last = s.last {
+            text += ", \(first.formatted(date: .abbreviated, time: .omitted)) to \(last.formatted(date: .abbreviated, time: .omitted))"
+        }
+        text += "."
+        if s.skipped > 0 { text += " Skipped \(s.skipped.formatted()) that overlap your own recordings." }
+        return text
+    }
+
     private var demo: some View {
         Section {
             Toggle("Demo data", isOn: Binding(get: { model.isDemo }, set: { on in
@@ -223,7 +278,7 @@ struct SettingsView: View {
     // MARK: Helpers
 
     private func label(_ text: String) -> some View {
-        Text(text.uppercased()).font(Theme.num(10, .medium)).tracking(1.2)
+        Text(text).font(Theme.sans(13, .semibold)).textCase(nil)
     }
 
     private func row(_ title: String, _ value: String) -> some View {

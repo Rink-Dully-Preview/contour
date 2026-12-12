@@ -16,6 +16,8 @@ final class TimelineItem {
     var customTitle: String?
     /// "Gondola" or "Chairlift" for lift rides.
     var detail: String?
+    /// "google" for items imported from Google Timeline; nil for Contour's own recordings.
+    var importSource: String?
     var latitude: Double = 0
     var longitude: Double = 0
     var radius: Double = 0

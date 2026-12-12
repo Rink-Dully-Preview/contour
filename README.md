@@ -3,7 +3,7 @@
 A free, privacy-first iPhone app (SwiftUI, iOS 18+) that records your days on the device: automatic visits and trips,
 a transport-mode classifier (walk, run, cycle, drive, bus, train, subway, flight, ski runs and lifts), self-learning
 place names, a Fog-of-World exploration layer with % explored per ward, monthly and yearly insights, and Home/Lock
-Screen widgets. No account, no backend: SwiftData on the phone, JSON/GPX export to Files or iCloud Drive.
+Screen widgets. No account, no backend: SwiftData on the phone, JSON/GPX export to Files or iCloud Drive, and import from Google Timeline (the phone export from Google Maps, or Takeout's Records.json and Semantic Location History).
 
 - **Status:** 0.1.0, first build. Engine tested (`swift test`, Linux and macOS); app compiled and screenshotted by CI.
 - **Layout:** `Contour/App` (entry, `AppModel`, demo loader) · `Contour/Engine` (`LocationEngine`, `KalmanFilter`,
@@ -20,5 +20,6 @@ Screen widgets. No account, no backend: SwiftData on the phone, JSON/GPX export 
 - **Privacy:** location, motion, photos and health data never leave the phone. The optional Google Places key is typed
   in Settings and kept in the Keychain; nothing secret is in this repository.
 - **Design:** OLED black, #0A0A0C sheets with borderless #121214 cards, round glass map buttons, sliding pills, one
-  spring (0.36 s, 0.86 damping); SF Pro for names, SF Mono for every number. Routes are spline-smoothed, drawn as a
-  soft glow under a crisp core, coloured by transport mode only. Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+  spring (0.36 s, 0.86 damping); Red Hat Display for titles and Red Hat Text with tabular figures for numbers
+  (SIL OFL, `Contour/Resources/Fonts`). Routes are spline-smoothed and one Google-Timeline blue with a darker rim
+  when zoomed out; from 12 km camera distance in they blend into their transport colours (fully at 3.5 km). Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

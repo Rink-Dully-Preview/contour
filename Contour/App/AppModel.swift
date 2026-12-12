@@ -30,6 +30,7 @@ final class AppModel {
     let location = LocationEngine()
     let motion = MotionEngine()
     let namer = PlaceNamer()
+    let importer = TimelineImporter()
     let photos = PhotoMatcher()
     let health = HealthService()
     let stations = TransitStationIndex()
@@ -252,6 +253,24 @@ final class AppModel {
         }
         try? context.save()
         fog.save()
+    }
+
+    /// Names visits that matched no known place, in the given order, one lookup at a time. Each new place also
+    /// claims later visits in its cluster, so a few hundred lookups name most of an imported history.
+    func nameVisits(_ visits: [TimelineItem], limit: Int) async {
+        var lookups = 0
+        for item in visits where item.place == nil {
+            if learner.attach(item) != nil { continue }
+            guard lookups < limit else { break }
+            lookups += 1
+            if let candidate = await namer.name(for: item.center, radius: item.radius), item.place == nil {
+                learner.createPlace(for: item, name: candidate.name, category: candidate.category,
+                                    source: candidate.source, locality: candidate.locality)
+            }
+            if lookups % 20 == 0 { try? context.save() }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        try? context.save()
     }
 
     func attachPhotos(recentDays: Int) {
