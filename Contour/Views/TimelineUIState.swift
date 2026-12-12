@@ -157,7 +157,7 @@ final class TimelineUIState {
     var showCalendar = false
     var profileMetric: ProfileMetric = .elevation
     @ObservationIgnored private var cache: [UUID: (key: String, geometry: RouteGeometry)] = [:]
-    @ObservationIgnored private let animator = ProgressAnimator()
+    private let animator = ProgressAnimator()
 
     init(day: Date) {
         self.day = day

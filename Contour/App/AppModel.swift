@@ -34,7 +34,7 @@ final class AppModel {
     @ObservationIgnored private(set) var recorder: TimelineRecorder
     @ObservationIgnored private(set) var exporter: Exporter
     @ObservationIgnored private var filter = KalmanFilter2D()
-    @ObservationIgnored private let log = Logger(subsystem: "app.contour", category: "app")
+    private let log = Logger(subsystem: "app.contour", category: "app")
 
     private init() {
         let defaults = UserDefaults.standard

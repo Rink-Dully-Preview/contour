@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The ski day header: runs, vertical drop, top speed and ski distance, counting up when the day opens,
 /// with every run's drop as a bar (lifts in slate between them).
-struct SkiDaySummary: View {
+struct SkiDayCard: View {
     let items: [TimelineItem]
 
     private var runs: [TimelineItem] { items.filter { $0.mode == .skiing } }

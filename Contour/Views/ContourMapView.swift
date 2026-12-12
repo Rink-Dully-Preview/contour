@@ -120,8 +120,8 @@ struct ContourMapView: View {
                 if d < (best?.1 ?? .infinity) { best = (item, d) }
             }
         }
-        if let (item, d) = best, d <= threshold {
-            ui.select(item, skiDay: isSkiDay)
+        if let best, best.1 <= threshold {
+            ui.select(best.0, skiDay: isSkiDay)
         }
     }
 }

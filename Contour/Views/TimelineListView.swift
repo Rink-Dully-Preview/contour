@@ -24,7 +24,7 @@ struct TimelineTab: View {
         ScrollView {
             VStack(spacing: 0) {
                 if isSkiDay {
-                    SkiDaySummary(items: items)
+                    SkiDayCard(items: items)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 14)
                 }
