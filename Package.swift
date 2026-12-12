@@ -14,6 +14,9 @@ let package = Package(
             exclude: ["App", "Views", "Resources"],
             sources: [
                 "Engine/Geo.swift",
+                "Engine/GoogleTimelineImport.swift",
+                "Engine/GoogleTimelineRecords.swift",
+                "Engine/GoogleTimelineConverter.swift",
                 "Engine/KalmanFilter.swift",
                 "Engine/ActivityClassifier.swift",
                 "Engine/TimelineSegmenter.swift",
