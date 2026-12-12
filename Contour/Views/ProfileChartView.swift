@@ -20,12 +20,12 @@ struct ProfileChartView: View {
         let step = max(1, n / 320)
         var out: [Point] = []
         for i in stride(from: 0, to: n, by: step) {
-            out.append(Point(id: i, km: geometry.cumulative[i] / 1_000, elevation: geometry.altitudes[i],
-                             speed: geometry.speeds[i] * 3.6))
+            out.append(Point(id: i, km: geometry.cumulative[i] / 1_000, elevation: geometry.displayAltitudes[i],
+                             speed: geometry.displaySpeeds[i] * 3.6))
         }
         if let last = out.last, last.id != n - 1, n > 0 {
-            out.append(Point(id: n - 1, km: geometry.cumulative[n - 1] / 1_000, elevation: geometry.altitudes[n - 1],
-                             speed: geometry.speeds[n - 1] * 3.6))
+            out.append(Point(id: n - 1, km: geometry.cumulative[n - 1] / 1_000,
+                             elevation: geometry.displayAltitudes[n - 1], speed: geometry.displaySpeeds[n - 1] * 3.6))
         }
         return out
     }
@@ -62,8 +62,9 @@ struct ProfileChartView: View {
         let i = ui.scrubIndex ?? (geometry.points.count - 1)
         let safe = min(max(0, i), max(0, geometry.points.count - 1))
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            reading("Elev", Ticker(value: geometry.altitudes[safe], format: Fmt.meters, font: Theme.mono(15, .medium)))
-            reading("Speed", Ticker(value: geometry.speeds[safe], format: Fmt.kmh, font: Theme.mono(15, .medium)))
+            reading("Elev", Ticker(value: geometry.displayAltitudes[safe], format: Fmt.meters,
+                                   font: Theme.mono(15, .medium)))
+            reading("Speed", Ticker(value: geometry.displaySpeeds[safe], format: Fmt.kmh, font: Theme.mono(15, .medium)))
             reading("Dist", Ticker(value: geometry.cumulative[safe], format: Fmt.km, font: Theme.mono(15, .medium)))
             reading("Time", Text(Theme.clockSeconds(geometry.times[safe])).font(Theme.mono(15, .medium)).monospacedDigit())
         }
@@ -96,7 +97,8 @@ struct ProfileChartView: View {
                     .foregroundStyle(Color.white.opacity(0.7))
                     .lineStyle(StrokeStyle(lineWidth: 0.5))
                 PointMark(x: .value("km", geometry.cumulative[i] / 1_000),
-                          y: .value("value", ui.profileMetric == .elevation ? geometry.altitudes[i] : geometry.speeds[i] * 3.6))
+                          y: .value("value", ui.profileMetric == .elevation
+                                        ? geometry.displayAltitudes[i] : geometry.displaySpeeds[i] * 3.6))
                     .foregroundStyle(Color.white)
                     .symbolSize(36)
             }

@@ -21,6 +21,9 @@ final class AppModel {
     var photosAuthorized = PhotoMatcher.isAuthorized
     var healthConnected = UserDefaults.standard.bool(forKey: AppSettings.healthRequested)
     private(set) var trackingEnabled: Bool
+    /// True while demo days are still being built and written (a few seconds; the UI shows a note meanwhile).
+    private(set) var demoLoading = false
+    @ObservationIgnored private var demoGeneration = 0
     /// Screenshot automation: which screen to open (see scripts/screenshots.sh).
     let launchScreen: String?
 
@@ -50,7 +53,7 @@ final class AppModel {
         exporter = Exporter(context: container.mainContext)
         fog = FogStore(persistent: !demo)
         wire()
-        if demo { DemoLoader.load(into: self) }
+        if demo { loadDemo() }
     }
 
     static func makeContainer(demo: Bool) -> ModelContainer {
@@ -171,21 +174,32 @@ final class AppModel {
         filter = KalmanFilter2D()
         configureRecorder()
         if on {
-            DemoLoader.load(into: self)
+            loadDemo()
         } else {
+            demoGeneration += 1
+            demoLoading = false
             stations.seeded = []
             if trackingEnabled { startSensors() }
         }
         storeID = UUID()
     }
 
-    /// The day the timeline opens on: today, or the latest day that has items.
+    private func loadDemo() {
+        demoGeneration += 1
+        let generation = demoGeneration
+        demoLoading = true
+        Task { @MainActor in
+            await DemoLoader.load(into: self)
+            if generation == self.demoGeneration { self.demoLoading = false }
+        }
+    }
+
+    /// The day the timeline opens on: today, or in demo mode the demo's opening day (it may still be loading).
     func initialDay() -> Date {
-        let today = Calendar.current.startOfDay(for: Date())
-        var descriptor = FetchDescriptor<TimelineItem>(sortBy: [SortDescriptor(\.endDate, order: .reverse)])
-        descriptor.fetchLimit = 1
-        guard isDemo, let latest = (try? context.fetch(descriptor))?.first else { return today }
-        return Calendar.current.startOfDay(for: latest.startDate)
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard isDemo else { return today }
+        return calendar.date(byAdding: .day, value: -DemoLoader.openingDayOffset(for: launchScreen), to: today) ?? today
     }
 
     // MARK: Pipeline

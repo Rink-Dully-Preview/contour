@@ -5,48 +5,84 @@ import SwiftData
 /// same filter, segmenter and ski analyzer as real data. Nothing here touches the person's real timeline.
 @MainActor
 enum DemoLoader {
-    enum Kind { case city, ski }
+    enum Kind: Sendable { case city, ski }
 
-    static func load(into model: AppModel) {
-        let context = model.context
+    struct DayPlan: Sendable {
+        let offset: Int
+        let kind: Kind
+        let seed: UInt64
+    }
+
+    /// One demo day after the filter and the segmenter, ready to be written to the store.
+    struct BuiltDay: Sendable {
+        let smooth: [GeoSample]
+        let drafts: [SegmentDraft]
+    }
+
+    private static let plan: [DayPlan] = [
+        DayPlan(offset: 9, kind: .city, seed: 23), DayPlan(offset: 6, kind: .city, seed: 19),
+        DayPlan(offset: 3, kind: .ski, seed: 7), DayPlan(offset: 2, kind: .city, seed: 11),
+        DayPlan(offset: 1, kind: .city, seed: 2026),
+    ]
+
+    /// Days before today that the demo opens on: the ski day for the ski screens, else yesterday.
+    nonisolated static func openingDayOffset(for screen: String?) -> Int {
+        screen == "ski" || screen == "skiday" ? 3 : 1
+    }
+
+    /// Builds the days off the main thread (the filter and segmenter are the slow part, several seconds in a debug
+    /// build) and writes them one at a time, the day on screen first, so the app stays responsive while it fills.
+    static func load(into model: AppModel) async {
+        let container = model.container
+        let context = container.mainContext
+        let fog = model.fog
+        let learner = model.learner
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         model.stations.seeded = DemoScenario.stations
-        let days: [(offset: Int, kind: Kind, seed: UInt64)] = [
-            (9, .city, 23), (6, .city, 19), (3, .ski, 7), (2, .city, 11), (1, .city, 2026),
-        ]
-        for day in days {
-            guard let date = calendar.date(byAdding: .day, value: -day.offset, to: today) else { continue }
-            let raw = day.kind == .ski
-                ? DemoScenario.skiDay(on: date, calendar: calendar)
-                : DemoScenario.cityDay(on: date, calendar: calendar, seed: day.seed)
-            var filter = KalmanFilter2D()
-            let smooth = raw.compactMap {
-                filter.process($0, accelerationVariance: KalmanFilter2D.accelerationVariance(for: $0.motion,
-                                                                                            speed: max(0, $0.speed)))
-            }
-            let drafts = TimelineSegmenter.segment(smooth, context: DemoScenario.context)
-            let samples = smooth.map { LocationSample($0) }
-            for s in samples { context.insert(s) }
-            let items = TimelineWriter.insert(drafts, samples: samples, closed: true, into: context)
-            for item in items { decorate(item, model: model, seed: day.seed) }
-            model.fog.reveal(smooth)
-            for (i, s) in smooth.enumerated() where i % 25 == 0 {
-                model.fog.setLocality(DemoScenario.locality(for: s.point), forTileOf: s.point)
-            }
-        }
-        try? context.save()
         model.live = LiveStatus(isTracking: false, powerState: .sleeping, mode: nil, placeName: "Demo data",
                                 since: nil, speed: 0, tripDistance: 0, todayDistance: 0, altitude: nil)
+        let first = openingDayOffset(for: model.launchScreen)
+        let ordered = plan.filter { $0.offset == first } + plan.filter { $0.offset != first }.sorted { $0.offset < $1.offset }
+        for day in ordered {
+            guard let date = calendar.date(byAdding: .day, value: -day.offset, to: today) else { continue }
+            let built = await Task.detached(priority: .userInitiated) {
+                DemoLoader.build(day, on: date, calendar: calendar)
+            }.value
+            // Demo mode was switched off (or restarted) while this day was being built.
+            guard model.container === container else { return }
+            let samples = built.smooth.map { LocationSample($0) }
+            for s in samples { context.insert(s) }
+            let items = TimelineWriter.insert(built.drafts, samples: samples, closed: true, into: context)
+            for item in items { decorate(item, learner: learner, seed: day.seed) }
+            fog.reveal(built.smooth)
+            for (i, s) in built.smooth.enumerated() where i % 25 == 0 {
+                fog.setLocality(DemoScenario.locality(for: s.point), forTileOf: s.point)
+            }
+            try? context.save()
+            await Task.yield()
+        }
+    }
+
+    nonisolated static func build(_ day: DayPlan, on date: Date, calendar: Calendar) -> BuiltDay {
+        let raw = day.kind == .ski
+            ? DemoScenario.skiDay(on: date, calendar: calendar)
+            : DemoScenario.cityDay(on: date, calendar: calendar, seed: day.seed)
+        var filter = KalmanFilter2D()
+        let smooth = raw.compactMap {
+            filter.process($0, accelerationVariance: KalmanFilter2D.accelerationVariance(for: $0.motion,
+                                                                                        speed: max(0, $0.speed)))
+        }
+        return BuiltDay(smooth: smooth, drafts: TimelineSegmenter.segment(smooth, context: DemoScenario.context))
     }
 
     /// Names visits after their landmark and adds plausible photos and health numbers.
-    private static func decorate(_ item: TimelineItem, model: AppModel, seed: UInt64) {
+    private static func decorate(_ item: TimelineItem, learner: PlaceLearner, seed: UInt64) {
         var rng = SeededRandom(seed: seed &+ UInt64(abs(item.startDate.timeIntervalSince1970)))
         if item.isVisit {
-            if model.learner.attach(item) == nil, let landmark = DemoScenario.landmarkName(near: item.center) {
-                model.learner.createPlace(for: item, name: landmark.name, category: landmark.category, source: "demo",
-                                          locality: landmark.locality)
+            if learner.attach(item) == nil, let landmark = DemoScenario.landmarkName(near: item.center) {
+                learner.createPlace(for: item, name: landmark.name, category: landmark.category, source: "demo",
+                                    locality: landmark.locality)
             }
             if item.duration > 40 * 60, let name = item.place?.name {
                 let count = 2 + Int(rng.uniform() * 4)

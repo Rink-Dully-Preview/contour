@@ -31,6 +31,9 @@ struct RouteGeometry {
     let cumulative: [Double]
     let altitudes: [Double]
     let speeds: [Double]
+    /// The same profiles with spikes and sensor noise smoothed out, for the chart and its readout.
+    let displayAltitudes: [Double]
+    let displaySpeeds: [Double]
     let times: [Date]
 
     var length: Double { cumulative.last ?? 0 }
@@ -67,6 +70,11 @@ struct RouteGeometry {
         cumulative = Geo.cumulativeDistances(pts)
         altitudes = alts
         speeds = spds
+        let length = cumulative.last ?? 0
+        displayAltitudes = ProfileSmoothing.smooth(alts, cumulative: cumulative,
+                                                   halfWindow: ProfileSmoothing.halfWindow(forLength: length))
+        displaySpeeds = ProfileSmoothing.smooth(spds, cumulative: cumulative,
+                                                halfWindow: ProfileSmoothing.halfWindow(forLength: length, minimum: 8) / 2)
         times = ts
     }
 
@@ -143,6 +151,8 @@ final class TimelineUIState {
     var detent: SheetDetent = .half
     var sheetHeight: CGFloat = 380
     var screenSize: CGSize = .zero
+    /// The status bar's height; the map's status chip sits just under it.
+    var topInset: CGFloat = 59
     var camera: MapCameraPosition = .automatic
     var selectedID: UUID?
     var expandedID: UUID?
@@ -169,12 +179,6 @@ final class TimelineUIState {
         let g = RouteGeometry(item: item)
         cache[item.id] = (key, g)
         return g
-    }
-
-    /// Share of the screen height not covered by the sheet.
-    var visibleFraction: Double {
-        guard screenSize.height > 0 else { return 0.55 }
-        return Stats.clamp(Double((screenSize.height - sheetHeight) / screenSize.height), 0.22, 1)
     }
 
     // MARK: Choreography
@@ -230,15 +234,13 @@ final class TimelineUIState {
         }
         guard !pts.isEmpty else { return }
         withAnimation(Theme.spring) {
-            camera = .camera(Self.camera(fitting: pts, visibleFraction: visibleFraction, aspect: aspect,
-                                         pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
+            camera = .camera(cameraFitting(pts, pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
         }
     }
 
     func fly(to point: GeoPoint, span: Double = 700) {
         withAnimation(Theme.spring) {
-            camera = .camera(Self.camera(fitting: [point], visibleFraction: visibleFraction, aspect: aspect,
-                                         pitch: is3D ? 50 : 0, heading: 0, minimumSpan: span))
+            camera = .camera(cameraFitting([point], pitch: is3D ? 50 : 0, heading: 0, minimumSpan: span))
         }
     }
 
@@ -252,52 +254,29 @@ final class TimelineUIState {
         scrubCoordinate = geometry.coordinates[i]
     }
 
-    private var aspect: Double {
-        guard screenSize.height > 0 else { return 0.46 }
-        return Double(screenSize.width / screenSize.height)
-    }
-
     private func cameraFraming(_ g: RouteGeometry, skiDay: Bool) -> MapCamera {
         if g.isVisit {
-            return Self.camera(fitting: [g.center], visibleFraction: visibleFraction, aspect: aspect,
-                               pitch: is3D ? 55 : 0, heading: 0, minimumSpan: max(380, g.radius * 6))
+            return cameraFitting([g.center], pitch: is3D ? 55 : 0, heading: 0, minimumSpan: max(380, g.radius * 6))
         }
         let pts = Geo.simplify(g.points, tolerance: 8)
         let ski = g.mode.isSki || skiDay
-        return Self.camera(fitting: pts, visibleFraction: visibleFraction, aspect: aspect,
-                           pitch: ski ? 62 : (is3D ? 45 : 0), heading: ski ? g.bearing : 0,
-                           minimumSpan: ski ? 500 : 350)
+        return cameraFitting(pts, pitch: ski ? 62 : (is3D ? 45 : 0), heading: ski ? g.bearing : 0,
+                      minimumSpan: ski ? 500 : 350)
     }
 
-    /// A camera that shows `points` inside the part of the screen above the sheet.
-    static func camera(fitting points: [GeoPoint], visibleFraction: Double, aspect: Double, pitch: Double,
-                       heading: Double, minimumSpan: Double) -> MapCamera {
-        guard let b = Geo.bounds(points) else {
+    /// A camera that shows `points` between the status chip and the sheet, centred there (see `CameraFraming`).
+    func cameraFitting(_ points: [GeoPoint], pitch: Double, heading: Double, minimumSpan: Double) -> MapCamera {
+        let size = screenSize.height > 0 ? screenSize : CGSize(width: 402, height: 874)
+        let window = CameraFraming.Window.screen(width: Double(size.width), height: Double(size.height),
+                                                 sheetHeight: Double(sheetHeight),
+                                                 topInset: Double(topInset) + 50, padding: 22)
+        guard let f = CameraFraming.fit(points, window: window, aspect: Double(size.width / size.height),
+                                        pitch: pitch, heading: heading, minimumWidth: minimumSpan * 0.5,
+                                        minimumHeight: minimumSpan * 0.6) else {
             return MapCamera(centerCoordinate: CLLocationCoordinate2D(), distance: 2_000)
         }
-        // Rotate the box into the camera's heading so width and height are measured on screen axes.
-        let proj = LocalProjection(origin: b.center)
-        let h = heading * .pi / 180
-        var minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0
-        for p in points {
-            let (x, y) = proj.project(p)
-            let rx = x * cos(h) - y * sin(h), ry = x * sin(h) + y * cos(h)
-            minX = min(minX, rx); maxX = max(maxX, rx)
-            minY = min(minY, ry); maxY = max(maxY, ry)
-        }
-        let width = max(maxX - minX, minimumSpan * aspect)
-        let height = max(maxY - minY, minimumSpan * 0.6)
-        let midX = (minX + maxX) / 2, midY = (minY + maxY) / 2
-        let cx = midX * cos(-h) - midY * sin(-h), cy = midX * sin(-h) + midY * cos(-h)
-        let mid = proj.unproject(x: cx, y: cy)
-        // Ground height the whole screen must show so the box fits the visible part, with margins.
-        let screenGround = max(height / visibleFraction, width / max(0.3, aspect)) * 1.35
-        let tilt = cos(min(70, pitch) * .pi / 180)
-        let distance = screenGround * (0.9 + 0.35 * (1 - tilt))
-        // Push the centre towards the sheet so the box sits in the middle of the visible part.
-        let offset = (0.5 - visibleFraction / 2) * screenGround * (0.75 + 0.25 * tilt)
-        let center = Geo.destination(from: mid, distance: offset, bearing: heading + 180)
-        return MapCamera(centerCoordinate: CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude),
-                         distance: distance, heading: heading, pitch: pitch)
+        return MapCamera(centerCoordinate: CLLocationCoordinate2D(latitude: f.center.latitude,
+                                                                  longitude: f.center.longitude),
+                         distance: f.distance, heading: f.heading, pitch: f.pitch)
     }
 }

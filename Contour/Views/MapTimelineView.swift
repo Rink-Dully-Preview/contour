@@ -9,12 +9,7 @@ struct MapTimelineView: View {
     @Namespace private var ns
 
     init() {
-        let model = AppModel.shared
-        var day = model.initialDay()
-        if model.launchScreen == "ski" {
-            day = Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .day, value: -3, to: Date()) ?? Date())
-        }
-        _ui = State(initialValue: TimelineUIState(day: day))
+        _ui = State(initialValue: TimelineUIState(day: AppModel.shared.initialDay()))
     }
 
     var body: some View {
@@ -74,6 +69,7 @@ struct DayScene: View {
             .onAppear {
                 ui.screenSize = CGSize(width: geo.size.width,
                                        height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+                ui.topInset = geo.safeAreaInsets.top
             }
         }
         .background(Color.black)
@@ -87,6 +83,10 @@ struct DayScene: View {
             }
         }
         .onChange(of: ui.showFog) { _, on in UserDefaults.standard.set(on, forKey: AppSettings.fogVisible) }
+        .onChange(of: items.isEmpty) { wasEmpty, isEmpty in
+            // The day arrived after the first frame (demo days are written in the background): frame it.
+            if wasEmpty && !isEmpty && ui.selectedID == nil { ui.frameDay(items) }
+        }
     }
 
     /// First appearance: frame the day, then (for screenshot runs) open the requested screen.
@@ -96,7 +96,17 @@ struct DayScene: View {
         try? await Task.sleep(nanoseconds: 400_000_000)
         ui.frameDay(items)
         guard let screen = model.launchScreen else { return }
+        while model.demoLoading { try? await Task.sleep(nanoseconds: 200_000_000) }
+        ui.frameDay(items)
         try? await Task.sleep(nanoseconds: 1_200_000_000)
+        await open(screen)
+        // Tell scripts/screenshots.sh the screen is ready (its animations have settled).
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("contour-screen-ready")
+        try? Data(screen.utf8).write(to: marker)
+    }
+
+    private func open(_ screen: String) async {
         switch screen {
         case "full":
             withAnimation(Theme.spring) { ui.detent = .full }
@@ -148,7 +158,7 @@ struct MapHUD: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            LiveChip(live: model.live, isDemo: model.isDemo)
+            LiveChip(live: model.live, isDemo: model.isDemo, isLoading: model.demoLoading)
             Spacer()
             VStack(spacing: 8) {
                 InstrumentButton(symbol: "cloud.fog", active: ui.showFog) {
@@ -172,6 +182,7 @@ struct MapHUD: View {
 struct LiveChip: View {
     let live: LiveStatus
     let isDemo: Bool
+    var isLoading = false
 
     var body: some View {
         HStack(spacing: 9) {
@@ -191,7 +202,7 @@ struct LiveChip: View {
                             .font(Theme.mono(9, .medium))
                             .foregroundStyle(Theme.tertiary)
                     } else {
-                        Text(isDemo ? "PUBLIC LANDMARKS" : "PAUSED")
+                        Text(isDemo ? (isLoading ? "BUILDING DAYS…" : "PUBLIC LANDMARKS") : "PAUSED")
                             .font(Theme.mono(9, .medium))
                             .foregroundStyle(Theme.tertiary)
                     }

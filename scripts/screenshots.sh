@@ -35,27 +35,45 @@ xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --
 xcrun simctl ui "$UDID" appearance dark || true
 xcrun simctl install "$UDID" "$APP"
 
+MARKER=""
+
+# Launches the app on one demo screen, waits until the app says the screen is set up (it writes $MARKER once the
+# demo days are built and the screen's animations have settled), then gives the map `settle` seconds for tiles.
 capture() {
-  local screen="$1" wait="$2"
+  local screen="$1" settle="$2" waited=0
   xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+  if [ -n "$MARKER" ]; then rm -f "$MARKER"; fi
   xcrun simctl launch "$UDID" "$BUNDLE" -ContourDemo YES -ContourScreen "$screen" >/dev/null
-  sleep "$wait"
+  if [ -z "$MARKER" ]; then
+    # The data container exists once the app has launched; it stays the same for later launches.
+    MARKER="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)/tmp/contour-screen-ready"
+  fi
+  while [ ! -f "$MARKER" ] && [ "$waited" -lt 120 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if [ -f "$MARKER" ]; then
+    echo "$screen ready after ${waited}s"
+  else
+    echo "warning: $screen not ready after ${waited}s; capturing anyway"
+  fi
+  sleep "$settle"
   xcrun simctl io "$UDID" screenshot "$OUT/$screen.png" >/dev/null
   echo "captured $screen"
 }
 
 # The first launch also warms up map tiles.
-capture timeline 20
-capture timeline 12
-capture trip 14
-capture ski 16
-capture skiday 12
-capture fog 14
-capture insights 10
-capture places 9
-capture photo 12
-capture full 9
+capture timeline 6
+capture timeline 4
+capture trip 4
+capture ski 8
+capture skiday 6
+capture fog 4
+capture insights 3
+capture places 3
+capture photo 3
+capture full 3
 
-xcrun simctl spawn "$UDID" log show --last 10m --style compact \
+xcrun simctl spawn "$UDID" log show --last 20m --style compact \
   --predicate 'subsystem == "app.contour" OR (process == "Contour" AND messageType == error)' > "$OUT/app-log.txt" 2>&1 || true
 ls -la "$OUT"

@@ -207,9 +207,12 @@ struct EmptyDayView: View {
             Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
                 .font(.system(size: 22, weight: .light))
                 .foregroundStyle(Theme.tertiary)
-            Text(model.trackingEnabled ? "Nothing recorded yet." : "Recording is off.")
+            Text(model.demoLoading ? "Building demo days…"
+                 : model.trackingEnabled ? "Nothing recorded yet." : "Recording is off.")
                 .font(Theme.sans(15, .semibold))
-            Text(model.trackingEnabled
+            Text(model.demoLoading
+                 ? "Synthetic days around public landmarks, run through the real engine."
+                 : model.trackingEnabled
                  ? "Your visits and trips appear here as you move."
                  : "Turn on recording in Settings, or try the demo data.")
                 .font(Theme.sans(13))

@@ -36,13 +36,26 @@ enum TimelineWriter {
     }
 
     /// Every sample goes to the item whose [start, end) holds it (the last item also takes its end instant).
+    /// Samples are grouped first and handed to each item in one go: setting the to-one side one sample at a time
+    /// makes SwiftData update the item's sample array thousands of times.
     static func assign(_ samples: [LocationSample], to items: [TimelineItem]) {
         guard !items.isEmpty else { return }
+        var groups = Array(repeating: [LocationSample](), count: items.count)
         var i = 0
         for s in samples {
             while i < items.count - 1 && s.timestamp >= items[i].endDate { i += 1 }
             guard s.timestamp >= items[i].startDate || i == 0 else { continue }
-            if s.item?.id != items[i].id { s.item = items[i] }
+            groups[i].append(s)
+        }
+        for (item, group) in zip(items, groups) where !group.isEmpty {
+            let current = item.samples
+            if current.isEmpty {
+                item.samples = group
+            } else {
+                let owned = Set(current.map(ObjectIdentifier.init))
+                let missing = group.filter { !owned.contains(ObjectIdentifier($0)) }
+                if !missing.isEmpty { item.samples.append(contentsOf: missing) }
+            }
         }
     }
 }
