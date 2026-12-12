@@ -118,7 +118,7 @@ struct DayScene: View {
         ui.logScreenState("screen \(screen)")
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("contour-screen-ready")
         try? Data(screen.utf8).write(to: marker)
-        Logger(subsystem: "app.contour", category: "screens").notice("screen \(screen, privacy: .public) ready")
+        Logger(subsystem: "app.contour", category: "screens").notice("screen \(screen, privacy: .public) ready, route colour \(ui.routeColorAmount)")
         // The camera once more just before the screenshot (a correction may still have been on its way).
         try? await Task.sleep(nanoseconds: 2_800_000_000)
         ui.logScreenState("before shot \(screen)")
@@ -161,9 +161,8 @@ struct DayScene: View {
         case "close":
             // Zoomed in on the morning run: routes show their transport colours up close.
             if let run = items.first(where: { $0.mode == .running }) ?? items.first(where: \.isTrip) {
-                withAnimation(Theme.spring) {
-                    ui.camera = .camera(MapCamera(centerCoordinate: run.coordinate, distance: 2_200, heading: 0, pitch: 40))
-                }
+                let close = MapCamera(centerCoordinate: run.coordinate, distance: 1_800, heading: 0, pitch: 40)
+                ui.flight = TimelineUIState.Flight(id: ui.flight.id + 1, target: close)
             }
         case "photo":
             if let visit = items.first(where: { !$0.photoIDs.isEmpty }) {

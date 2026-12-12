@@ -79,14 +79,16 @@ struct ContourMapView: View {
                     SpringKeyframe(end.pitch, duration: duration, spring: spring)
                 }
             }
+            // One handler per frequency: a second handler with the same frequency is never called (run 13).
             .onMapCameraChange(frequency: .continuous) { context in
                 ui.cameraMoved(context.camera, proxy: proxy)
+                let amount = Self.colorAmount(distance: context.camera.distance)
+                if amount != ui.routeColorAmount { ui.routeColorAmount = amount }
             }
             .onMapCameraChange(frequency: .onEnd) { context in
                 ui.visibleRegion = context.region
                 refreshFog()
-            }
-            .onMapCameraChange(frequency: .continuous) { context in
+                // Also after programmatic moves that report no continuous updates.
                 let amount = Self.colorAmount(distance: context.camera.distance)
                 if amount != ui.routeColorAmount { ui.routeColorAmount = amount }
             }
