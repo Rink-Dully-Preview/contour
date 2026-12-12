@@ -31,10 +31,8 @@ struct ContourMapView: View {
                         .foregroundStyle(Color.black.opacity(0.78))
                         .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
                 }
-                ForEach(trips) { item in
-                    if item.id != ui.selectedID {
-                        route(for: item)
-                    }
+                ForEach(routeLayers) { layer in
+                    route(for: layer.item)
                 }
                 if let item = selectedTrip {
                     selectedRoute(for: item)
@@ -98,6 +96,21 @@ struct ContourMapView: View {
             .onChange(of: model.fog.version) { _, _ in refreshFog() }
             .onChange(of: ui.showFog) { _, _ in refreshFog() }
         }
+    }
+
+    /// An unselected route. Its identity includes the colour step and the dimming, because MapKit keeps drawing a
+    /// polyline's old stroke while its identity stays the same (run 14: the colour reached 1 and the lines stayed
+    /// blue); each step is a new map element instead.
+    private struct RouteLayer: Identifiable {
+        let item: TimelineItem
+        let id: String
+    }
+
+    private var routeLayers: [RouteLayer] {
+        let step = Int((ui.routeColorAmount * 4).rounded())
+        let dimmed = ui.selectedID != nil
+        return trips.filter { $0.id != ui.selectedID }
+            .map { RouteLayer(item: $0, id: "\($0.id.uuidString)-\(step)-\(dimmed)") }
     }
 
     private var selectedMode: TransportMode? {
