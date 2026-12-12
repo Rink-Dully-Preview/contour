@@ -58,9 +58,11 @@ struct ContourMapView: View {
             // Keeps MapKit's logo and Legal link above the sheet (they must stay visible). MapKit also centres the
             // camera in this safe area, which CameraFraming takes into account (`Window.principal`).
             .safeAreaPadding(.bottom, ui.mapBottomInset)
+            .onMapCameraChange(frequency: .continuous) { context in
+                ui.cameraMoved(context.camera, proxy: proxy)
+            }
             .onMapCameraChange(frequency: .onEnd) { context in
                 ui.visibleRegion = context.region
-                ui.cameraSettled(context.camera) { proxy.convert($0, to: .local) }
                 refreshFog()
             }
             .onTapGesture { point in

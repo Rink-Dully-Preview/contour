@@ -115,9 +115,13 @@ struct DayScene: View {
         await open(screen)
         // Tell scripts/screenshots.sh the screen is ready (its animations have settled).
         try? await Task.sleep(nanoseconds: 1_500_000_000)
+        ui.logScreenState("screen \(screen)")
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("contour-screen-ready")
         try? Data(screen.utf8).write(to: marker)
         Logger(subsystem: "app.contour", category: "screens").notice("screen \(screen, privacy: .public) ready")
+        // The camera once more just before the screenshot (a correction may still have been on its way).
+        try? await Task.sleep(nanoseconds: 2_800_000_000)
+        ui.logScreenState("before shot \(screen)")
     }
 
     private func open(_ screen: String) async {
