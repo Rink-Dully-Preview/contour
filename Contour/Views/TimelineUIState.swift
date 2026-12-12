@@ -195,10 +195,11 @@ final class TimelineUIState {
     var day: Date
     var tab: SheetTab = .timeline
     var detent: SheetDetent = .half
-    var sheetHeight: CGFloat = 380
     var screenSize: CGSize = .zero
     /// The status bar's height; the map's status chip sits just under it.
     var topInset: CGFloat = 59
+    /// The home indicator's height, which the sheet also covers.
+    var bottomInset: CGFloat = 34
     var camera: MapCameraPosition = .automatic
     var selectedID: UUID?
     var expandedID: UUID?
@@ -226,9 +227,11 @@ final class TimelineUIState {
         let pitch: Double
         let heading: Double
         let minimumSpan: Double
-        let distance: Double
-        let at: Date
-        var corrected: Bool
+        let camera: MapCamera
+        let window: CameraFraming.Window
+        var at: Date
+        var corrected = false
+        var retries = 0
     }
     private let animator = ProgressAnimator()
 
@@ -253,9 +256,7 @@ final class TimelineUIState {
         selectedID = item.id
         scrubIndex = nil
         scrubCoordinate = nil
-        withAnimation(Theme.spring) {
-            camera = .camera(cameraFraming(g, skiDay: skiDay))
-        }
+        move(to: cameraFraming(g, skiDay: skiDay))
         if item.isTrip && isNew {
             animator.run(duration: 0.9) { [weak self] p in self?.drawProgress = p }
         } else if !item.isTrip {
@@ -264,11 +265,12 @@ final class TimelineUIState {
     }
 
     func expand(_ item: TimelineItem, skiDay: Bool) {
-        if selectedID != item.id { select(item, skiDay: skiDay) }
+        // The sheet first, so the camera is fitted above the sheet's new height.
         withAnimation(Theme.spring) {
             expandedID = item.id
             if detent == .peek { detent = .half }
         }
+        if selectedID != item.id { select(item, skiDay: skiDay) }
     }
 
     func collapse() {
@@ -297,16 +299,30 @@ final class TimelineUIState {
             if let h = sample.altitudes, heights != nil { heights! += h } else { heights = nil }
         }
         guard !pts.isEmpty else { return }
-        withAnimation(Theme.spring) {
-            camera = .camera(cameraFitting(pts, altitudes: heights, pitch: is3D ? 35 : 0, heading: 0,
-                                           minimumSpan: 600))
-        }
+        move(to: cameraFitting(pts, altitudes: heights, pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
     }
 
     func fly(to point: GeoPoint, span: Double = 700) {
-        withAnimation(Theme.spring) {
-            camera = .camera(cameraFitting([point], pitch: is3D ? 50 : 0, heading: 0, minimumSpan: span))
+        move(to: cameraFitting([point], pitch: is3D ? 50 : 0, heading: 0, minimumSpan: span))
+    }
+
+    /// Switches between the 3D and the flat map and frames the selection (or the day) again for it.
+    func toggle3D(items: [TimelineItem], skiDay: Bool) {
+        is3D.toggle()
+        lastFraming = nil
+        if let id = selectedID, let item = items.first(where: { $0.id == id }) {
+            move(to: cameraFraming(geometry(for: item), skiDay: skiDay))
+        } else {
+            frameDay(items)
         }
+    }
+
+    /// Animates the map to `target`. MapKit ignores a position equal to the one it already holds, even when an
+    /// interrupted animation left the map somewhere else, so an unchanged target is nudged by a few centimetres.
+    private func move(to target: MapCamera) {
+        var target = target
+        if camera.camera == target { target.distance += 0.05 }
+        withAnimation(Theme.spring) { camera = .camera(target) }
     }
 
     func scrub(to index: Int?, in geometry: RouteGeometry) {
@@ -325,9 +341,21 @@ final class TimelineUIState {
             return cameraFitting(sample.points, altitudes: sample.altitudes, pitch: is3D ? 55 : 0, heading: 0,
                                  minimumSpan: max(380, g.radius * 6))
         }
+        // Ski runs are seen from below, looking up the fall line, so the slope faces the camera instead of
+        // hiding the run behind its own crest. Flat satellite imagery cannot be tilted at all.
         let ski = g.mode.isSki || skiDay
-        return cameraFitting(sample.points, altitudes: sample.altitudes, pitch: ski ? 62 : (is3D ? 45 : 0),
+        guard is3D else {
+            return cameraFitting(sample.points, pitch: 0, heading: 0, minimumSpan: ski ? 500 : 350)
+        }
+        return cameraFitting(sample.points, altitudes: sample.altitudes, pitch: ski ? 62 : 45,
                              heading: ski ? g.uphillBearing : 0, minimumSpan: ski ? 500 : 350)
+    }
+
+    /// The sheet's height at its detent, including the home indicator: the map's bottom safe area. MapKit keeps
+    /// its logo and Legal link above it and centres the camera in what is left.
+    var mapBottomInset: CGFloat {
+        let height = screenSize.height > 0 ? screenSize.height : 874
+        return SheetMetrics(container: height - topInset - bottomInset).height(detent) + bottomInset
     }
 
     /// A camera that shows `points` between the status chip and the sheet, centred there (see `CameraFraming`),
@@ -335,9 +363,10 @@ final class TimelineUIState {
     func cameraFitting(_ points: [GeoPoint], altitudes: [Double]? = nil, pitch: Double, heading: Double,
                        minimumSpan: Double) -> MapCamera {
         let size = screenSize.height > 0 ? screenSize : CGSize(width: 402, height: 874)
+        let sheet = Double(mapBottomInset)
         let window = CameraFraming.Window.screen(width: Double(size.width), height: Double(size.height),
-                                                 sheetHeight: Double(sheetHeight),
-                                                 topInset: Double(topInset) + 50, padding: 22)
+                                                 sheetHeight: sheet, topInset: Double(topInset) + 50, padding: 22,
+                                                 mapInsets: (0, sheet))
         // Heights only help where they describe the ground; a spread of kilometres means something else.
         var heights = altitudes
         if let h = heights, (h.max() ?? 0) - (h.min() ?? 0) >= 2_500 { heights = nil }
@@ -346,39 +375,64 @@ final class TimelineUIState {
                                      minimumWidth: minimumSpan * 0.5, minimumHeight: minimumSpan * 0.6) else {
             return MapCamera(centerCoordinate: CLLocationCoordinate2D(), distance: 2_000)
         }
+        let result = MapCamera(centerCoordinate: CLLocationCoordinate2D(latitude: f.center.latitude,
+                                                                        longitude: f.center.longitude),
+                               distance: f.distance, heading: f.heading, pitch: f.pitch)
         lastFraming = Framing(points: points, altitudes: heights, pitch: f.pitch, heading: heading,
-                              minimumSpan: minimumSpan, distance: f.distance, at: Date(), corrected: false)
-        return MapCamera(centerCoordinate: CLLocationCoordinate2D(latitude: f.center.latitude,
-                                                                  longitude: f.center.longitude),
-                         distance: f.distance, heading: f.heading, pitch: f.pitch)
+                              minimumSpan: minimumSpan, camera: result, window: window, at: Date())
+        return result
     }
 
-    /// The map's camera stopped moving. If it is the camera just asked for but MapKit flattened it, remember the
-    /// limit and fit again with the pitch MapKit allows, so the route still sits between the chip and the sheet.
-    func cameraSettled(_ actual: MapCamera) {
-        if logsCameras, let last = lastFraming {
-            let c = actual.centerCoordinate
-            log.notice("camera settled: center \(c.latitude, format: .fixed(precision: 5)),\(c.longitude, format: .fixed(precision: 5)) distance \(Int(actual.distance)) pitch \(actual.pitch, format: .fixed(precision: 1)) heading \(actual.heading, format: .fixed(precision: 1)); asked distance \(Int(last.distance)) pitch \(last.pitch, format: .fixed(precision: 1))")
-        }
-        guard let last = lastFraming, !last.corrected else { return }
-        guard Date().timeIntervalSince(last.at) < 5 else {
+    /// The map's camera stopped moving. If it is not the camera just asked for and nobody touched the map, either
+    /// MapKit flattened the pitch (remember the limit and fit again with the pitch it allows, so the route still
+    /// sits between the chip and the sheet) or the animation was cut short (ask again, at most twice).
+    /// `project` gives a coordinate's place on the map view, for the screenshot runs' log.
+    func cameraSettled(_ actual: MapCamera, project: (CLLocationCoordinate2D) -> CGPoint?) {
+        guard var last = lastFraming else { return }
+        if logsCameras { logSettled(actual, last, project) }
+        guard !camera.positionedByUser, Date().timeIntervalSince(last.at) < 8 else {
             lastFraming = nil
             return
         }
-        // Still on the way (an interrupted animation) or moved by a gesture: not the camera that was asked for.
-        guard abs(actual.distance / last.distance - 1) < 0.35 else { return }
-        lastFraming = nil
-        guard actual.pitch < last.pitch - 2 else { return }
+        let asked = last.camera
         let altitude = actual.distance * cos(actual.pitch * .pi / 180)
-        log.notice("pitch limited: asked \(last.pitch, format: .fixed(precision: 1)) got \(actual.pitch, format: .fixed(precision: 1)) at altitude \(Int(altitude)) m")
-        pitchLimit.record(altitude: altitude, pitch: actual.pitch)
-        let corrected = cameraFitting(last.points, altitudes: last.altitudes, pitch: actual.pitch,
-                                      heading: last.heading, minimumSpan: last.minimumSpan)
-        withAnimation(Theme.spring) { camera = .camera(corrected) }
-        // cameraFitting stored a new framing; mark it corrected so this happens at most once per selection.
-        if var again = lastFraming {
-            again.corrected = true
-            lastFraming = again
+        // A flat answer to a tilted request below 50 km is a style still switching, not a limit worth learning.
+        let flattened = actual.pitch < last.pitch - 2 && (actual.pitch >= 1 || altitude > 50_000)
+        if flattened, !last.corrected, abs(actual.distance / asked.distance - 1) < 0.35 {
+            log.notice("pitch limited: asked \(last.pitch, format: .fixed(precision: 1)) got \(actual.pitch, format: .fixed(precision: 1)) at altitude \(Int(altitude)) m")
+            pitchLimit.record(altitude: altitude, pitch: actual.pitch)
+            move(to: cameraFitting(last.points, altitudes: last.altitudes, pitch: actual.pitch,
+                                   heading: last.heading, minimumSpan: last.minimumSpan))
+            // cameraFitting stored a new framing; mark it so the limit is applied at most once per request.
+            lastFraming?.corrected = true
+            return
         }
+        let offset = Geo.distance(GeoPoint(actual.centerCoordinate.latitude, actual.centerCoordinate.longitude),
+                                  GeoPoint(asked.centerCoordinate.latitude, asked.centerCoordinate.longitude))
+        let missed = abs(actual.distance / asked.distance - 1) > 0.04 || offset > asked.distance * 0.03
+        if missed, !flattened, last.retries < 2 {
+            last.retries += 1
+            last.at = Date()
+            lastFraming = last
+            move(to: asked)
+            return
+        }
+        lastFraming = nil
+    }
+
+    /// Screenshot runs: the settled camera next to the asked one, where MapKit put the centre and the framed
+    /// points on screen (map view points from the top), and the window they were fitted into.
+    private func logSettled(_ actual: MapCamera, _ last: Framing,
+                            _ project: (CLLocationCoordinate2D) -> CGPoint?) {
+        let c = actual.centerCoordinate, a = last.camera.centerCoordinate
+        let h = Double(screenSize.height > 0 ? screenSize.height : 874)
+        func row(_ v: Double) -> Int { Int(((1 - v) * h / 2).rounded()) }
+        let rows = last.points.compactMap { project(CLLocationCoordinate2D(latitude: $0.latitude,
+                                                                           longitude: $0.longitude))?.y }
+        let columns = last.points.compactMap { project(CLLocationCoordinate2D(latitude: $0.latitude,
+                                                                              longitude: $0.longitude))?.x }
+        let centre = project(c).map { Int($0.y.rounded()) } ?? -1
+        let marker = scrubCoordinate.flatMap(project).map { "\(Int($0.x.rounded()))×\(Int($0.y.rounded()))" } ?? "none"
+        log.notice("camera settled: center \(c.latitude, format: .fixed(precision: 5)),\(c.longitude, format: .fixed(precision: 5)) distance \(Int(actual.distance)) pitch \(actual.pitch, format: .fixed(precision: 1)) heading \(actual.heading, format: .fixed(precision: 1)); asked \(a.latitude, format: .fixed(precision: 5)),\(a.longitude, format: .fixed(precision: 5)) distance \(Int(last.camera.distance)) pitch \(last.pitch, format: .fixed(precision: 1)); sheet \(Int(self.mapBottomInset)) centre row \(centre) expected \(row(last.window.principal)); points rows \(Int(rows.min() ?? -1))...\(Int(rows.max() ?? -1)) cols \(Int(columns.min() ?? -1))...\(Int(columns.max() ?? -1)) of \(rows.count)/\(last.points.count); window rows \(row(last.window.top))...\(row(last.window.bottom)); marker \(marker, privacy: .public)")
     }
 }

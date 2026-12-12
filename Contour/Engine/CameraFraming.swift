@@ -12,6 +12,10 @@ import Foundation
 ///
 /// where `t` is the tangent of half the vertical field of view. MapKit's vertical field of view is 30°: with that
 /// value the model reproduces the scale of a 35° pitched city framing on the iOS simulator to within 2 %.
+///
+/// `v` is measured from the point where MapKit puts the camera's centre coordinate: the centre of the map's safe
+/// area, not of the screen (`Window.principal`). With the sheet as the map's bottom safe area that point sits
+/// halfway down the visible map, and everything else keeps its place around it (the frustum is shifted, not turned).
 struct CameraFraming: Equatable, Sendable {
     var center: GeoPoint
     var distance: Double
@@ -28,12 +32,16 @@ struct CameraFraming: Equatable, Sendable {
         var bottom: Double
         var top: Double
         var halfWidth: Double
+        /// The row where the camera's centre coordinate lands (0 the middle of the screen, +1 the top).
+        var principal: Double = 0
 
         /// From a screen measured in points: `sheetHeight` is covered at the bottom, `topInset` at the top, and
-        /// `padding` is kept clear inside what is left.
+        /// `padding` is kept clear inside what is left. `mapInsets` are the map view's own safe-area insets,
+        /// whose middle is where MapKit centres the camera.
         static func screen(width: Double, height: Double, sheetHeight: Double, topInset: Double,
-                           padding: Double) -> Window {
+                           padding: Double, mapInsets: (top: Double, bottom: Double) = (0, 0)) -> Window {
             let h = max(1, height), w = max(1, width)
+            let centreRow = min(h, max(0, (max(0, mapInsets.top) + h - max(0, mapInsets.bottom)) / 2))
             let lowestRow = min(h, max(0, h - sheetHeight)) - padding
             let highestRow = max(0, topInset) + padding
             var top = 1 - 2 * highestRow / h
@@ -44,7 +52,8 @@ struct CameraFraming: Equatable, Sendable {
                 top = mid + 0.12
                 bottom = mid - 0.12
             }
-            return Window(bottom: bottom, top: top, halfWidth: max(0.3, 1 - 2 * padding / w))
+            return Window(bottom: bottom, top: top, halfWidth: max(0.3, 1 - 2 * padding / w),
+                          principal: 1 - 2 * centreRow / h)
         }
     }
 
@@ -61,6 +70,8 @@ struct CameraFraming: Equatable, Sendable {
         let phi = min(75, max(0, pitch)) * .pi / 180
         let t = halfFieldOfViewTangent
         let a = max(0.2, aspect)
+        // The window as seen from the centre point.
+        let windowTop = window.top - window.principal, windowBottom = window.bottom - window.principal
 
         // Screen axes: x to the right, y up the screen (towards the heading); z is height.
         var xs: [Double] = [], ys: [Double] = [], zs: [Double] = []
@@ -120,10 +131,10 @@ struct CameraFraming: Equatable, Sendable {
                 let c = (lo + hi) / 2
                 guard let r = rows(d, c) else { hi = c; continue }
                 // Moving the centre forward moves every point down the screen.
-                if window.top - r.top > r.bottom - window.bottom { hi = c } else { lo = c }
+                if windowTop - r.top > r.bottom - windowBottom { hi = c } else { lo = c }
             }
             let c = (lo + hi) / 2
-            guard let r = rows(d, c), r.top <= window.top + 1e-9, r.bottom >= window.bottom - 1e-9 else { return nil }
+            guard let r = rows(d, c), r.top <= windowTop + 1e-9, r.bottom >= windowBottom - 1e-9 else { return nil }
             return c
         }
         func fitsAcross(_ d: Double, _ c: Double) -> Bool {
@@ -149,8 +160,10 @@ struct CameraFraming: Equatable, Sendable {
                              pitch: pitch, centerHeight: groundZ(c))
     }
 
-    /// Where a point lands on screen with this camera, in normalised units (for tests and hit checks).
-    func screenPosition(of p: GeoPoint, aspect: Double, height: Double = 0) -> (u: Double, v: Double) {
+    /// Where a point lands on screen with this camera, in normalised units (for tests and hit checks), with the
+    /// camera's centre on row `principal`.
+    func screenPosition(of p: GeoPoint, aspect: Double, height: Double = 0,
+                        principal: Double = 0) -> (u: Double, v: Double) {
         let proj = LocalProjection(origin: center)
         let h = heading * .pi / 180
         let phi = min(75, max(0, pitch)) * .pi / 180
@@ -159,7 +172,7 @@ struct CameraFraming: Equatable, Sendable {
         let x = east * cos(h) - north * sin(h)
         let y = east * sin(h) + north * cos(h)
         let depth = y * sin(phi) + distance - height * cos(phi)
-        return (x / (depth * t * max(0.2, aspect)), (y * cos(phi) + height * sin(phi)) / (depth * t))
+        return (x / (depth * t * max(0.2, aspect)), principal + (y * cos(phi) + height * sin(phi)) / (depth * t))
     }
 }
 

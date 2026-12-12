@@ -50,6 +50,37 @@ final class FramingTests: XCTestCase {
         XCTAssertEqual(points, 160, accuracy: 12)
     }
 
+    /// MapKit centres the camera in the map's safe area, which ends at the sheet. In run 7's train screenshot
+    /// (sheet 423 pt, camera 35.65734,139.70207 at 14,104 m and 34°) Shibuya Station's dot sat at 196 × 219.7 pt.
+    func testCentreSitsInTheMiddleOfTheMapSafeArea() {
+        let shifted = CameraFraming.Window.screen(width: 402, height: 874, sheetHeight: 423, topInset: 112,
+                                                  padding: 22, mapInsets: (0, 423))
+        XCTAssertEqual((1 - shifted.principal) * 874 / 2, 225.5, accuracy: 0.01)
+        let cam = CameraFraming(center: GeoPoint(35.65734, 139.70207), distance: 14_104, heading: 0, pitch: 34)
+        let station = cam.screenPosition(of: GeoPoint(35.6580, 139.7016), aspect: 402.0 / 874,
+                                         principal: shifted.principal)
+        XCTAssertEqual((1 - station.v) * 874 / 2, 219.7, accuracy: 3)
+        XCTAssertEqual((1 + station.u) * 402 / 2, 196, accuracy: 3)
+    }
+
+    func testPointsLandInsideTheWindowAroundAShiftedCentre() throws {
+        let shifted = CameraFraming.Window.screen(width: 402, height: 874, sheetHeight: 423, topInset: 112,
+                                                  padding: 22, mapInsets: (0, 423))
+        for (pitch, heading) in [(0.0, 0.0), (35, 0), (62, 147)] {
+            let cam = try XCTUnwrap(CameraFraming.fit(day, window: shifted, aspect: 402.0 / 874, pitch: pitch,
+                                                      heading: heading))
+            var top = -2.0, bottom = 2.0
+            for p in day {
+                let s = cam.screenPosition(of: p, aspect: 402.0 / 874, principal: shifted.principal)
+                XCTAssertLessThanOrEqual(s.v, shifted.top + 2e-3, "pitch \(pitch)")
+                XCTAssertGreaterThanOrEqual(s.v, shifted.bottom - 2e-3, "pitch \(pitch)")
+                top = max(top, s.v)
+                bottom = min(bottom, s.v)
+            }
+            XCTAssertEqual(shifted.top - top, bottom - shifted.bottom, accuracy: 0.02, "pitch \(pitch)")
+        }
+    }
+
     func testSinglePointUsesTheMinimumSpan() throws {
         let cam = try XCTUnwrap(CameraFraming.fit([GeoPoint(35.6717, 139.6949)], window: window,
                                                   aspect: 402.0 / 874, pitch: 55, heading: 0,

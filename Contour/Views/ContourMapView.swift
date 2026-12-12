@@ -10,7 +10,6 @@ struct ContourMapView: View {
     let scope: Namespace.ID
     @Environment(AppModel.self) private var model
     @State private var fogPolygon: MKPolygon?
-    private let flatSki = UserDefaults.standard.string(forKey: AppSettings.skiElevation) == "flat"
 
     /// Steps of the draw-in animation; each step is drawn as a new map element (see `selectedRoute`).
     private static let drawSteps = 36
@@ -56,12 +55,12 @@ struct ContourMapView: View {
             }
             .mapStyle(mapStyle)
             .mapControls {}
-            // Keeps MapKit's logo and Legal link above the sheet (they must stay visible); the camera still
-            // centres on the whole view, which CameraFraming relies on.
-            .safeAreaPadding(.bottom, ui.sheetHeight)
+            // Keeps MapKit's logo and Legal link above the sheet (they must stay visible). MapKit also centres the
+            // camera in this safe area, which CameraFraming takes into account (`Window.principal`).
+            .safeAreaPadding(.bottom, ui.mapBottomInset)
             .onMapCameraChange(frequency: .onEnd) { context in
                 ui.visibleRegion = context.region
-                ui.cameraSettled(context.camera)
+                ui.cameraSettled(context.camera) { proxy.convert($0, to: .local) }
                 refreshFog()
             }
             .onTapGesture { point in
@@ -77,7 +76,7 @@ struct ContourMapView: View {
     }
 
     private var mapStyle: MapStyle {
-        if isSkiDay { return .imagery(elevation: flatSki ? .flat : .realistic) }
+        if isSkiDay { return .imagery(elevation: ui.is3D ? .realistic : .flat) }
         return .standard(elevation: ui.is3D ? .realistic : .flat, emphasis: .muted, pointsOfInterest: .excludingAll,
                          showsTraffic: false)
     }

@@ -72,8 +72,6 @@ capture timeline 6
 capture timeline 4
 capture trip 4
 capture ski 8
-# The same ski run without 3D terrain, to tell terrain draping apart from geometry problems.
-capture skiflat 6 ski -ContourSkiElevation flat
 capture skiday 6
 capture fog 4
 capture insights 3

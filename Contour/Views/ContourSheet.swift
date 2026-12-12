@@ -26,7 +26,6 @@ struct SheetMetrics {
 /// the sheet; at full height the content scrolls and the header still drags it down.
 struct ContourSheet<Header: View, Content: View>: View {
     @Binding var detent: SheetDetent
-    let onHeightChange: (CGFloat) -> Void
     @ViewBuilder let header: () -> Header
     @ViewBuilder let content: (_ isFull: Bool) -> Content
     @State private var drag: CGFloat = 0
@@ -78,7 +77,6 @@ struct ContourSheet<Header: View, Content: View>: View {
                     .strokeBorder(Color.white.opacity(0.07), lineWidth: Theme.hairlineWidth)
             }
             .position(x: geo.size.width / 2, y: geo.size.height - (height + bottom) / 2)
-            .onChange(of: height, initial: true) { _, h in onHeightChange(h + bottom) }
             .sensoryFeedback(.impact(weight: .light), trigger: detent)
         }
         .ignoresSafeArea()

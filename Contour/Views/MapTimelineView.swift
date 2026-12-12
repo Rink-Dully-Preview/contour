@@ -63,7 +63,7 @@ struct DayScene: View {
                 MapHUD(ui: ui, items: items, isSkiDay: isSkiDay, scope: mapScope)
                     .opacity(ui.detent == .full ? 0 : 1)
                     .animation(Theme.spring, value: ui.detent)
-                ContourSheet(detent: $ui.detent, onHeightChange: { ui.sheetHeight = $0 }) {
+                ContourSheet(detent: $ui.detent) {
                     SheetHeader(ui: ui)
                 } content: { isFull in
                     SheetBody(ui: ui, items: items, isSkiDay: isSkiDay, ns: ns, isFull: isFull)
@@ -79,6 +79,7 @@ struct DayScene: View {
                 ui.screenSize = CGSize(width: geo.size.width,
                                        height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                 ui.topInset = geo.safeAreaInsets.top
+                ui.bottomInset = geo.safeAreaInsets.bottom
             }
         }
         .background(Color.black)
@@ -186,8 +187,7 @@ struct MapHUD: View {
                     withAnimation(Theme.snap) { ui.showFog.toggle() }
                 }
                 InstrumentButton(symbol: "view.3d", active: ui.is3D) {
-                    ui.is3D.toggle()
-                    ui.frameDay(items)
+                    ui.toggle3D(items: items, skiDay: isSkiDay)
                 }
                 InstrumentButton(symbol: "scope", active: false) {
                     ui.clearSelection(items: items)
