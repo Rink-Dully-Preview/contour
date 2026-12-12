@@ -39,15 +39,19 @@ Fixes more than 20 s apart restart it, because extrapolating a stale velocity is
 
 Stays are found with a running centroid (75 m plus half the fix accuracy; 250 m across silent gaps), trimmed to their
 first and last slow fix, and kept when they hold at least 4 minutes with 3 minutes standing still. Close stays merge.
-Between stays, trips are cut at silent gaps (≥ 100 s and ≥ 600 m: subway or flight legs), labelled per ±45 s window,
-smoothed (short runs join the neighbour that suits them), then each leg is classified as a whole.
+Between stays, the decoder labels the whole trip. A long, corroborated silence at a stay boundary can be a separate
+subway or flight leg with endpoints and no fixes.
 
-## Transport classifier (`ActivityClassifier`)
+## Transport classifier (`ActivityClassifier`, `ModeDecoder`)
 
-Fuzzy speed bands on the 85th-percentile speed, CoreMotion's opinion, and shape: stops per km (buses stop every
-250–600 m), speed residual against a ±5 s average and hard-acceleration share (rail is smooth, traffic is not),
-turning measured on 30 m chords, straightness, distance to rail stations (MapKit points of interest), and grade
-(ski runs fall steeply at speed; lifts climb steeply, straight and steady).
+Score roughly 12 s windows by time-weighted Doppler or implied speeds, acceleration and its residual, heading on
+55 m chords, straightness, grade, and confidence-weighted CoreMotion. Longer windows supply stop spacing, dwell
+and station proximity. Relative sampling cadence distinguishes tunnels from sparse imports. Repeated tunnel gaps
+help when station data is missing. Sparse labels carry low confidence.
+
+A duration-constrained Viterbi pass selects the sequence of modes. Mode changes have a cost and each mode has a
+minimum leg duration. Vehicle changes generally go through a walk. Train and subway can connect directly. Running
+best scores keep the decode linear in the number of windows for a fixed set of modes.
 
 ## Ski days (`SkiAnalyzer`)
 

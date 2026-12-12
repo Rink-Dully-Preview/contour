@@ -1,0 +1,194 @@
+import Foundation
+
+/// Duration-constrained Viterbi over windows of the entire trip between stays.
+enum ModeDecoder {
+    struct Leg {
+        let range: Range<Int>
+        let mode: TransportMode
+        let confidence: Double
+    }
+
+    private struct Frame {
+        let start: Int
+        let end: Int
+        let duration: TimeInterval
+        let scores: [TransportMode: Double]
+        let confidenceLimit: Double
+    }
+
+    private static let modes: [TransportMode] = [
+        .walking, .running, .cycling, .driving, .bus, .train, .subway, .airplane, .unknown,
+    ]
+
+    static func decode(_ samples: [GeoSample], context: ClassifierContext) -> [Leg] {
+        guard samples.count > 1 else {
+            return samples.isEmpty ? [] : [Leg(range: 0..<1, mode: .unknown, confidence: 0)]
+        }
+        let track = ModeTrack(samples)
+        let frames = observations(track, context: context)
+        let boundaries = [0.0] + frames.map { track.times[$0.end] }
+        let width = modes.count
+        var prefix = [Double](repeating: 0, count: (frames.count + 1) * width)
+        for (i, frame) in frames.enumerated() {
+            for (m, mode) in modes.enumerated() {
+                let weight = Stats.clamp(frame.duration / 12, 0, 5)
+                let evidence = log(0.04 + frame.scores[mode, default: 0])
+                prefix[(i + 1) * width + m] = prefix[i * width + m] + weight * evidence
+            }
+        }
+
+        struct Path {
+            var score = -Double.infinity
+            var start = 0
+            var previous: Int?
+        }
+
+        // For each mode, maintain the best eligible start as the end moves right. Prefix sums let
+        // a leg of any length be scored in constant time once its minimum duration has elapsed.
+        var paths = [Path](repeating: Path(), count: prefix.count)
+        var eligible = [Path](repeating: Path(), count: width)
+        var cursor = [Int](repeating: 0, count: width)
+        let transitions = modes.map { a in modes.map { b in transition(from: a, to: b) } }
+        for end in 1...frames.count {
+            for (m, mode) in modes.enumerated() {
+                let minimum = min(minimumDuration(of: mode), boundaries.last!)
+                while cursor[m] < end && boundaries[end] - boundaries[cursor[m]] >= minimum {
+                    let start = cursor[m]
+                    let offset = start * width
+                    var candidate = Path(start: start)
+                    if start == 0 {
+                        candidate.score = 0
+                    } else {
+                        for previous in modes.indices {
+                            let score = paths[offset + previous].score - transitions[previous][m]
+                            if score > candidate.score {
+                                candidate.score = score
+                                candidate.previous = previous
+                            }
+                        }
+                    }
+                    candidate.score -= prefix[offset + m]
+                    if candidate.score > eligible[m].score { eligible[m] = candidate }
+                    cursor[m] += 1
+                }
+                var path = eligible[m]
+                path.score += prefix[end * width + m]
+                paths[end * width + m] = path
+            }
+        }
+
+        var end = frames.count
+        var current = modes.indices.max { paths[end * width + $0].score < paths[end * width + $1].score }
+        var legs: [Leg] = []
+        while let m = current, end > 0 {
+            let path = paths[end * width + m]
+            let mode = modes[m]
+            let elapsed = boundaries[end] - boundaries[path.start]
+            let confidence = frames[path.start..<end].reduce(0.0) { sum, frame in
+                let confidence = ActivityClassifier.confidence(in: mode, scores: frame.scores, sparse: false)
+                return sum + frame.duration * min(frame.confidenceLimit, confidence)
+            } / max(1, elapsed)
+            let upper = end == frames.count ? samples.count : frames[end].start
+            legs.append(Leg(range: frames[path.start].start..<upper, mode: mode, confidence: confidence))
+            end = path.start
+            current = path.previous
+        }
+        return legs.reversed()
+    }
+
+    private static func minimumDuration(of mode: TransportMode) -> TimeInterval {
+        switch mode {
+        case .walking: return 25
+        case .running, .cycling: return 45
+        case .driving, .bus, .train: return 65
+        case .subway: return 45
+        case .airplane: return 120
+        default: return 0
+        }
+    }
+
+    private static func transition(from a: TransportMode, to b: TransportMode) -> Double {
+        if a == b { return .infinity }
+        if (a == .train && b == .subway) || (a == .subway && b == .train) { return 5 }
+        let aVehicle = a.isMotorised || a == .cycling
+        let bVehicle = b.isMotorised || b == .cycling
+        // Foot transfers are observable. A missing or ambiguous interval alone is weak transfer evidence.
+        if aVehicle && bVehicle { return .infinity }
+        if a == .unknown || b == .unknown || (aVehicle && b == .running) || (bVehicle && a == .running) {
+            return 7
+        }
+        return 3.5
+    }
+
+    private static func observations(_ track: ModeTrack, context: ClassifierContext) -> [Frame] {
+        let times = track.times
+        let samples = track.samples
+        let sparse = track.typicalInterval > 25 || samples.count <= 2
+        var stationCache: [GeoPoint: Double] = [:]
+        let cachedContext = ClassifierContext(stationDistance: context.stationDistance.map { distance in
+            { point in
+                if let cached = stationCache[point] { return cached }
+                let value = distance(point) ?? .infinity
+                stationCache[point] = value
+                return value
+            }
+        }, isMountainDay: context.isMountainDay)
+        var frames: [Frame] = []
+        var start = 0, routeLow = 0, routeHigh = 0
+        let last = samples.count - 1
+        while start < last {
+            let gap = track.intervals[start] >= track.silenceThreshold
+            var end = start + 1
+            while end < last && !gap && times[end] - times[start] < 12
+                && track.intervals[end] < track.silenceThreshold {
+                end += 1
+            }
+            let duration = times[end] - times[start]
+            let center = (times[start] + times[end]) / 2
+            let radius = sparse ? 450.0 : 115.0
+            while routeLow < start && times[routeLow + 1] < center - radius { routeLow += 1 }
+            routeHigh = max(routeHigh, end)
+            while routeHigh < last && times[routeHigh + 1] <= center + radius { routeHigh += 1 }
+
+            let score: [TransportMode: Double]
+            var confidenceLimit = sparse ? 0.35 : 1.0
+            if gap {
+                let mode = ActivityClassifier.silentMode(distance: Geo.distance(samples[start], samples[end]),
+                                                         duration: duration, start: samples[start].point,
+                                                         end: samples[end].point, context: cachedContext)
+                if let mode {
+                    score = [mode: 10, .unknown: 0.45]
+                    confidenceLimit = min(confidenceLimit, 0.65)
+                } else if track.tunnelCandidates.contains(start) {
+                    score = [.subway: 3, .unknown: 0.9]
+                    confidenceLimit = 0.35
+                } else {
+                    score = [.unknown: 1]
+                }
+            } else {
+                let local = track.features(start...end)
+                let route = track.features(routeLow...routeHigh)
+                let rail = ActivityClassifier.railSupport(route, start: samples[routeLow].point,
+                                                          end: samples[routeHigh].point, context: cachedContext)
+                var evidence = ActivityClassifier.evidence(local: local, route: route, nearRail: rail)
+                // The longer window can contain both sides of a platform wait. Nearby slow motion
+                // without automotive hints supports the access walk while the vehicle is stationary.
+                if !sparse && local.p85Speed < 0.9 && route.share(.walking) > 0.16
+                    && local.share(.automotive) < 0.12 {
+                    evidence[.walking, default: 0] += 0.48
+                }
+                let tunnelNearby = route.tunnelFraction > 0.25 || (route.gapFraction > 0.35 && rail > 0.35)
+                if !sparse && tunnelNearby && local.p85Speed < 12 {
+                    let platform = local.p85Speed < 1 ? 2.0 : 0.65 + local.share(.automotive)
+                    evidence[.subway, default: 0] += (1 - local.share(.walking)) * platform
+                    if rail <= 0.35 { confidenceLimit = 0.35 }
+                }
+                score = evidence
+            }
+            frames.append(Frame(start: start, end: end, duration: duration, scores: score,
+                                confidenceLimit: confidenceLimit))
+            start = end
+        }
+        return frames
+    }
+}

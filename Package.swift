@@ -16,6 +16,8 @@ let package = Package(
                 "Engine/Geo.swift",
                 "Engine/KalmanFilter.swift",
                 "Engine/ActivityClassifier.swift",
+                "Engine/ModeEvidence.swift",
+                "Engine/ModeDecoder.swift",
                 "Engine/TimelineSegmenter.swift",
                 "Engine/SkiAnalyzer.swift",
                 "Engine/PlaceClusterer.swift",
