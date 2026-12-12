@@ -56,11 +56,13 @@ struct ContourSheet<Header: View, Content: View>: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .gesture(dragGesture(metrics))
+                // Content runs to the bottom edge; lists get the home indicator as an inset, so they scroll
+                // under it instead of stopping short of it.
                 content(detent == .full)
+                    .safeAreaPadding(.bottom, bottom)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .clipped()
                     .gesture(dragGesture(metrics), including: detent == .full ? .subviews : .all)
-                Color.clear.frame(height: bottom)
             }
             .frame(width: geo.size.width, height: height + bottom, alignment: .top)
             .background {

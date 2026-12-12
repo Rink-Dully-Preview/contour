@@ -13,7 +13,10 @@ struct MapTimelineView: View {
         let model = AppModel.shared
         let ui = TimelineUIState(day: model.initialDay())
         // Screenshot runs start from the same state every time (a fog switch left on by one run must not leak).
-        if model.launchScreen != nil { ui.showFog = false }
+        if model.launchScreen != nil {
+            ui.showFog = false
+            ui.logsCameras = true
+        }
         _ui = State(initialValue: ui)
     }
 
@@ -134,6 +137,9 @@ struct DayScene: View {
                 try? await Task.sleep(nanoseconds: 1_400_000_000)
                 let g = ui.geometry(for: run)
                 ui.scrub(to: g.index(atDistance: g.length * 0.55), in: g)
+                let first = g.display.first, last = g.display.last, marker = ui.scrubCoordinate
+                Logger(subsystem: "app.contour", category: "screens").notice(
+                    "ski run \(g.display.count) points from \(first?.latitude ?? 0, format: .fixed(precision: 5)),\(first?.longitude ?? 0, format: .fixed(precision: 5)) to \(last?.latitude ?? 0, format: .fixed(precision: 5)),\(last?.longitude ?? 0, format: .fixed(precision: 5)); marker \(marker?.latitude ?? 0, format: .fixed(precision: 5)),\(marker?.longitude ?? 0, format: .fixed(precision: 5))")
             }
         case "skiday":
             withAnimation(Theme.spring) { ui.detent = .half }

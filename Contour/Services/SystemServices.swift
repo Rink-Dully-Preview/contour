@@ -8,6 +8,8 @@ enum AppSettings {
     static let trackingEnabled = "contour.tracking.enabled"
     static let demoMode = "ContourDemo"
     static let screen = "ContourScreen"
+    /// Screenshot diagnostics: "flat" draws the ski day without 3D terrain.
+    static let skiElevation = "ContourSkiElevation"
     static let exportFrequency = "contour.export.frequency"
     static let exportBookmark = "contour.export.bookmark"
     static let lastExport = "contour.export.last"

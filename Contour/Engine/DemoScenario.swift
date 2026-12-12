@@ -89,12 +89,38 @@ enum DemoScenario {
 
     // MARK: Days
 
+    /// Rough ground height (metres) in the demo's part of Tokyo, interpolated between well-known spots, so
+    /// profiles climb from Shibuya's valley to the Shinjuku plateau the way the real ground does.
+    static func tokyoElevation(_ p: GeoPoint) -> Double {
+        let spots: [(GeoPoint, Double)] = [
+            (GeoPoint(35.6580, 139.7016), 15),  // Shibuya station, in the valley
+            (GeoPoint(35.6640, 139.7000), 24),
+            (GeoPoint(35.6702, 139.7027), 31),  // Harajuku
+            (GeoPoint(35.6716, 139.6949), 34),  // Yoyogi Park
+            (GeoPoint(35.6830, 139.7020), 37),  // Yoyogi
+            (GeoPoint(35.6896, 139.7006), 38),  // Shinjuku
+            (GeoPoint(35.6896, 139.6917), 41),  // Tokyo Metropolitan Government Building
+            (GeoPoint(35.6852, 139.7101), 35),  // Shinjuku Gyoen
+            (GeoPoint(35.6650, 139.7120), 33),  // Aoyama
+            (GeoPoint(35.6605, 139.7292), 28),  // Roppongi Hills
+        ]
+        var weights = 0.0, heights = 0.0
+        for (spot, height) in spots {
+            let d = Geo.distance(p, spot)
+            if d < 1 { return height }
+            weights += 1 / (d * d)
+            heights += height / (d * d)
+        }
+        return heights / weights
+    }
+
     /// Where the afternoon bus leaves from, on the road south of Shinjuku station's west side.
     static let busStop = GeoPoint(35.68757, 139.69937)
 
     /// A city day along real streets, paths and the Yamanote line (see `DemoRoutes`).
     static func cityDay(on day: Date, calendar: Calendar, seed: UInt64 = 2026) -> [GeoSample] {
         var b = TrackBuilder(seed: seed, start: time(day, 7, 50, calendar), baseAltitude: 38)
+        b.terrain = tokyoElevation
         let park = yoyogiPark.point
         b.stay(at: park, until: time(day, 8, 40, calendar))
         b.travel(DemoRoutes.run, style: .run)
@@ -293,6 +319,8 @@ struct TrackBuilder {
     var rng: SeededRandom
     var time: Date
     var baseAltitude: Double
+    /// Ground height under a point; without it every fix is at `baseAltitude`.
+    var terrain: ((GeoPoint) -> Double)?
     private(set) var samples: [GeoSample] = []
     private var noiseX = 0.0
     private var noiseY = 0.0
@@ -306,11 +334,11 @@ struct TrackBuilder {
     mutating func stay(at p: GeoPoint, until end: Date, interval: TimeInterval = 90, spread: Double = 12,
                        altitude: Double? = nil) {
         while time < end {
-            emit(at: p, spread: spread, speed: 0, course: -1, altitude: altitude ?? baseAltitude,
+            emit(at: p, spread: spread, speed: 0, course: -1, altitude: altitude ?? ground(p),
                  accuracy: rng.uniform(8, 22), motion: .stationary)
             time = min(end, time.addingTimeInterval(interval * rng.uniform(0.7, 1.3)))
         }
-        emit(at: p, spread: spread, speed: 0, course: -1, altitude: altitude ?? baseAltitude,
+        emit(at: p, spread: spread, speed: 0, course: -1, altitude: altitude ?? ground(p),
              accuracy: rng.uniform(8, 22), motion: .stationary)
     }
 
@@ -324,7 +352,7 @@ struct TrackBuilder {
         time = time.addingTimeInterval(minutes * 60)
         noiseX = 0
         noiseY = 0
-        emit(at: p, spread: 10, speed: 0.8, course: -1, altitude: baseAltitude, accuracy: 35, motion: .walking)
+        emit(at: p, spread: 10, speed: 0.8, course: -1, altitude: ground(p), accuracy: 35, motion: .walking)
     }
 
     mutating func travel(_ path: [GeoPoint], style: Style, stopsAt: [Double] = [], altitudes: [Double]? = nil) {
@@ -359,7 +387,7 @@ struct TrackBuilder {
             time = time.addingTimeInterval(dt)
             let (p, course) = position(path, cum, total, s)
             emit(at: p, spread: style.gpsSigma, speed: max(0, v + rng.gaussian() * 0.15),
-                 course: course, altitude: altitude(altitudes, cum, total, s),
+                 course: course, altitude: altitude(altitudes, cum, total, s, at: p),
                  accuracy: rng.uniform(4, 11) + (style == .train ? rng.uniform(0, 10) : 0),
                  motion: rng.uniform() < 0.08 ? .unknown : style.motion)
             if s >= target - 0.01 {
@@ -370,7 +398,7 @@ struct TrackBuilder {
                         time = time.addingTimeInterval(dt * 2)
                         waited += dt * 2
                         emit(at: p, spread: style.gpsSigma * 0.6, speed: 0, course: -1,
-                             altitude: altitude(altitudes, cum, total, s), accuracy: rng.uniform(5, 12),
+                             altitude: altitude(altitudes, cum, total, s, at: p), accuracy: rng.uniform(5, 12),
                              motion: style.motion == .automotive ? .automotive : .stationary)
                     }
                     v = style.acceleration == nil ? style.cruise : 0
@@ -390,10 +418,13 @@ struct TrackBuilder {
         return (p, Geo.bearing(path[i - 1], path[i]))
     }
 
-    private func altitude(_ altitudes: [Double]?, _ cum: [Double], _ total: Double, _ s: Double) -> Double {
-        guard let alts = altitudes, alts.count == cum.count, alts.count > 1 else {
-            return baseAltitude + 4 * sin(s / 700)
-        }
+    private func ground(_ p: GeoPoint) -> Double {
+        terrain?(p) ?? baseAltitude
+    }
+
+    private func altitude(_ altitudes: [Double]?, _ cum: [Double], _ total: Double, _ s: Double,
+                          at p: GeoPoint) -> Double {
+        guard let alts = altitudes, alts.count == cum.count, alts.count > 1 else { return ground(p) }
         var i = 1
         while i < cum.count - 1 && cum[i] < s { i += 1 }
         let seg = cum[i] - cum[i - 1]

@@ -40,10 +40,11 @@ MARKER=""
 # Launches the app on one demo screen, waits until the app says the screen is set up (it writes $MARKER once the
 # demo days are built and the screen's animations have settled), then gives the map `settle` seconds for tiles.
 capture() {
-  local screen="$1" settle="$2" waited=0
+  local name="$1" settle="$2" screen="${3:-$1}" waited=0
+  shift 3 2>/dev/null || shift $#
   xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
   if [ -n "$MARKER" ]; then rm -f "$MARKER"; fi
-  xcrun simctl launch "$UDID" "$BUNDLE" -ContourDemo YES -ContourScreen "$screen" >/dev/null
+  xcrun simctl launch "$UDID" "$BUNDLE" -ContourDemo YES -ContourScreen "$screen" "$@" >/dev/null
   if [ -z "$MARKER" ]; then
     # The data container exists once the app has launched; it stays the same for later launches.
     MARKER="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)/tmp/contour-screen-ready"
@@ -53,17 +54,17 @@ capture() {
     waited=$((waited + 1))
   done
   if [ -f "$MARKER" ]; then
-    echo "$screen ready after ${waited}s"
+    echo "$name ready after ${waited}s"
   else
-    echo "warning: $screen not ready after ${waited}s; capturing anyway"
+    echo "warning: $name not ready after ${waited}s; capturing anyway"
     # Where the app is stuck: sample its main thread (simulator apps are ordinary processes on the Mac).
     local pid
     pid=$(pgrep -f "Contour.app/Contour" | head -1 || true)
-    if [ -n "$pid" ]; then sample "$pid" 3 -file "$OUT/hang-$screen.txt" >/dev/null 2>&1 || true; fi
+    if [ -n "$pid" ]; then sample "$pid" 3 -file "$OUT/hang-$name.txt" >/dev/null 2>&1 || true; fi
   fi
   sleep "$settle"
-  xcrun simctl io "$UDID" screenshot "$OUT/$screen.png" >/dev/null
-  echo "captured $screen"
+  xcrun simctl io "$UDID" screenshot "$OUT/$name.png" >/dev/null
+  echo "captured $name"
 }
 
 # The first launch also warms up map tiles.
@@ -71,6 +72,8 @@ capture timeline 6
 capture timeline 4
 capture trip 4
 capture ski 8
+# The same ski run without 3D terrain, to tell terrain draping apart from geometry problems.
+capture skiflat 6 ski -ContourSkiElevation flat
 capture skiday 6
 capture fog 4
 capture insights 3

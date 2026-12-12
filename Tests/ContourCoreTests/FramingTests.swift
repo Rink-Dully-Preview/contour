@@ -104,3 +104,38 @@ final class PitchLimitTests: XCTestCase {
         XCTAssertEqual(limit.observations.count, 2, "the looser 3 km and 7.5 km entries are implied by the 2 km one")
     }
 }
+
+final class TerrainFramingTests: XCTestCase {
+    /// A 1.3 km ski run dropping 280 m, seen from below (looking up the fall line) at 62°.
+    func testSlopedRunFillsTheWindowWhenHeightsAreKnown() throws {
+        let top = GeoPoint(36.6983, 137.8064)
+        let proj = LocalProjection(origin: top)
+        let run = (0...40).map { i -> GeoPoint in proj.unproject(x: Double(i) * 32, y: sin(Double(i) / 4) * 40) }
+        let heights = (0...40).map { 1_680 - Double($0) * 7 }
+        let window = CameraFraming.Window.screen(width: 402, height: 874, sheetHeight: 437, topInset: 112, padding: 22)
+        let uphill = Geo.bearing(run.last!, run.first!)
+        let cam = try XCTUnwrap(CameraFraming.fit(run, altitudes: heights, window: window, aspect: 402.0 / 874,
+                                                  pitch: 62, heading: uphill))
+        // Heights relative to the ground plane under the camera centre (where MapKit puts it).
+        var vs: [Double] = []
+        for (p, z) in zip(run, heights) {
+            let s = cam.screenPosition(of: p, aspect: 402.0 / 874, height: z - cam.centerHeight)
+            XCTAssertLessThanOrEqual(abs(s.u), window.halfWidth + 0.02)
+            vs.append(s.v)
+        }
+        // The run spans most of the window's height (not squeezed into a band).
+        XCTAssertGreaterThan(vs.max()! - vs.min()!, (window.top - window.bottom) * 0.6)
+        XCTAssertLessThanOrEqual(vs.max()!, window.top + 0.01)
+        XCTAssertGreaterThanOrEqual(vs.min()!, window.bottom - 0.01)
+    }
+
+    func testFlatGroundMatchesThePlainModel() throws {
+        let day = [GeoPoint(35.6580, 139.7016), GeoPoint(35.6896, 139.6917), GeoPoint(35.6605, 139.7292)]
+        let window = CameraFraming.Window.screen(width: 402, height: 874, sheetHeight: 437, topInset: 112, padding: 22)
+        let plain = try XCTUnwrap(CameraFraming.fit(day, window: window, aspect: 0.46, pitch: 35, heading: 0))
+        let level = try XCTUnwrap(CameraFraming.fit(day, altitudes: [40, 40, 40], window: window, aspect: 0.46,
+                                                    pitch: 35, heading: 0))
+        XCTAssertEqual(plain.distance, level.distance, accuracy: plain.distance * 0.002)
+        XCTAssertEqual(Geo.distance(plain.center, level.center), 0, accuracy: 5)
+    }
+}

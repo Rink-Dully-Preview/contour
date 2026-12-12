@@ -17,6 +17,9 @@ struct CameraFraming: Equatable, Sendable {
     var distance: Double
     var heading: Double
     var pitch: Double
+    /// Height of the fitted ground under the centre (0 without altitudes); `screenPosition` takes heights
+    /// relative to it.
+    var centerHeight: Double = 0
 
     static let halfFieldOfViewTangent = tan(15.0 * .pi / 180)
 
@@ -47,9 +50,11 @@ struct CameraFraming: Equatable, Sendable {
 
     /// The closest camera that shows every point inside `window`, with the points centred in it.
     /// `minimumWidth` and `minimumHeight` (metres, across and along the view) stop single points from filling the
-    /// screen. Returns nil without points.
-    static func fit(_ points: [GeoPoint], window: Window, aspect: Double, pitch: Double, heading: Double,
-                    minimumWidth: Double = 0, minimumHeight: Double = 0) -> CameraFraming? {
+    /// screen. With `altitudes` (one per point) the ground is not flat: MapKit's 3D terrain puts a ski run's top
+    /// closer to a camera looking down it and its bottom further away, so heights enter the projection (relative
+    /// to a ground plane fitted along the view, which is where MapKit puts the camera's centre). Nil without points.
+    static func fit(_ points: [GeoPoint], altitudes: [Double]? = nil, window: Window, aspect: Double, pitch: Double,
+                    heading: Double, minimumWidth: Double = 0, minimumHeight: Double = 0) -> CameraFraming? {
         guard let bounds = Geo.bounds(points) else { return nil }
         let proj = LocalProjection(origin: bounds.center)
         let h = heading * .pi / 180
@@ -57,53 +62,74 @@ struct CameraFraming: Equatable, Sendable {
         let t = halfFieldOfViewTangent
         let a = max(0.2, aspect)
 
-        // Screen axes: x to the right, y up the screen (towards the heading).
-        var xs: [Double] = [], ys: [Double] = []
-        xs.reserveCapacity(points.count + 4)
-        ys.reserveCapacity(points.count + 4)
-        for p in points {
+        // Screen axes: x to the right, y up the screen (towards the heading); z is height.
+        var xs: [Double] = [], ys: [Double] = [], zs: [Double] = []
+        let heights = altitudes?.count == points.count ? altitudes : nil
+        for (i, p) in points.enumerated() {
             let (east, north) = proj.project(p)
             xs.append(east * cos(h) - north * sin(h))
             ys.append(east * sin(h) + north * cos(h))
+            zs.append(heights?[i] ?? 0)
         }
+        // Ground height along the view direction: least squares z = z0 + slope * y (a ski run's fall line).
+        let n = Double(ys.count)
+        let meanY = ys.reduce(0, +) / n, meanZ = zs.reduce(0, +) / n
+        var sxy = 0.0, sxx = 0.0
+        for i in ys.indices {
+            sxy += (ys[i] - meanY) * (zs[i] - meanZ)
+            sxx += (ys[i] - meanY) * (ys[i] - meanY)
+        }
+        let slope = sxx > 1 ? Stats.clamp(sxy / sxx, -0.45, 0.45) : 0
+        func groundZ(_ y: Double) -> Double { meanZ + slope * (y - meanY) }
+
         var minX = xs.min()!, maxX = xs.max()!, minY = ys.min()!, maxY = ys.max()!
         let midX = (minX + maxX) / 2, midY = (minY + maxY) / 2
         if maxX - minX < minimumWidth {
-            xs += [midX - minimumWidth / 2, midX + minimumWidth / 2]
-            ys += [midY, midY]
+            for x in [midX - minimumWidth / 2, midX + minimumWidth / 2] {
+                xs.append(x); ys.append(midY); zs.append(groundZ(midY))
+            }
             minX = midX - minimumWidth / 2
             maxX = midX + minimumWidth / 2
         }
         if maxY - minY < minimumHeight {
-            xs += [midX, midX]
-            ys += [midY - minimumHeight / 2, midY + minimumHeight / 2]
+            for y in [midY - minimumHeight / 2, midY + minimumHeight / 2] {
+                xs.append(midX); ys.append(y); zs.append(groundZ(y))
+            }
             minY = midY - minimumHeight / 2
             maxY = midY + minimumHeight / 2
         }
 
-        func groundAhead(_ v: Double, _ d: Double) -> Double {
-            v * t * d / max(1e-6, cos(phi) - v * t * sin(phi))
-        }
-        func row(_ y: Double, _ d: Double) -> Double {
-            y * cos(phi) / ((y * sin(phi) + d) * t)
-        }
-        /// How far ahead of the points' middle the camera centre must sit for them to be centred vertically
-        /// (equal screen margins above and below), or nil when they are too tall for the window at this distance.
-        func shift(_ d: Double) -> Double? {
-            let top = groundAhead(window.top, d), bottom = groundAhead(window.bottom, d)
-            guard maxY - minY <= top - bottom else { return nil }
-            var lo = maxY - top, hi = minY - bottom
-            for _ in 0..<48 {
-                let c = (lo + hi) / 2
-                let gapTop = window.top - row(maxY - c, d)
-                let gapBottom = row(minY - c, d) - window.bottom
-                if gapTop > gapBottom { hi = c } else { lo = c }
+        /// Screen rows of the highest and lowest points, or nil if a point is behind the camera.
+        func rows(_ d: Double, _ c: Double) -> (top: Double, bottom: Double)? {
+            var top = -Double.infinity, bottom = Double.infinity
+            let z0 = groundZ(c)
+            for i in ys.indices {
+                let y = ys[i] - c, z = zs[i] - z0
+                let depth = y * sin(phi) + d - z * cos(phi)
+                guard depth > 1 else { return nil }
+                let v = (y * cos(phi) + z * sin(phi)) / (depth * t)
+                top = max(top, v)
+                bottom = min(bottom, v)
             }
-            return (lo + hi) / 2
+            return (top, bottom)
+        }
+        /// The forward shift of the camera centre that leaves equal margins above and below the points.
+        func shift(_ d: Double) -> Double? {
+            var lo = minY - 3 * d, hi = maxY + 3 * d
+            for _ in 0..<56 {
+                let c = (lo + hi) / 2
+                guard let r = rows(d, c) else { hi = c; continue }
+                // Moving the centre forward moves every point down the screen.
+                if window.top - r.top > r.bottom - window.bottom { hi = c } else { lo = c }
+            }
+            let c = (lo + hi) / 2
+            guard let r = rows(d, c), r.top <= window.top + 1e-9, r.bottom >= window.bottom - 1e-9 else { return nil }
+            return c
         }
         func fitsAcross(_ d: Double, _ c: Double) -> Bool {
+            let z0 = groundZ(c)
             for i in xs.indices {
-                let depth = (ys[i] - c) * sin(phi) + d
+                let depth = (ys[i] - c) * sin(phi) + d - (zs[i] - z0) * cos(phi)
                 guard depth > 0 else { return false }
                 if abs(xs[i] - midX) > window.halfWidth * a * t * depth { return false }
             }
@@ -120,11 +146,11 @@ struct CameraFraming: Equatable, Sendable {
         let east = midX * cos(h) + c * sin(h)
         let north = -midX * sin(h) + c * cos(h)
         return CameraFraming(center: proj.unproject(x: east, y: north), distance: distance, heading: heading,
-                             pitch: pitch)
+                             pitch: pitch, centerHeight: groundZ(c))
     }
 
     /// Where a point lands on screen with this camera, in normalised units (for tests and hit checks).
-    func screenPosition(of p: GeoPoint, aspect: Double) -> (u: Double, v: Double) {
+    func screenPosition(of p: GeoPoint, aspect: Double, height: Double = 0) -> (u: Double, v: Double) {
         let proj = LocalProjection(origin: center)
         let h = heading * .pi / 180
         let phi = min(75, max(0, pitch)) * .pi / 180
@@ -132,8 +158,8 @@ struct CameraFraming: Equatable, Sendable {
         let (east, north) = proj.project(p)
         let x = east * cos(h) - north * sin(h)
         let y = east * sin(h) + north * cos(h)
-        let depth = y * sin(phi) + distance
-        return (x / (depth * t * max(0.2, aspect)), y * cos(phi) / (depth * t))
+        let depth = y * sin(phi) + distance - height * cos(phi)
+        return (x / (depth * t * max(0.2, aspect)), (y * cos(phi) + height * sin(phi)) / (depth * t))
     }
 }
 
@@ -162,18 +188,18 @@ struct PitchLimit: Equatable, Sendable {
     }
 
     /// Fits with the requested pitch, lowered until MapKit will accept it at the resulting altitude.
-    func fit(_ points: [GeoPoint], window: CameraFraming.Window, aspect: Double, pitch: Double, heading: Double,
-             minimumWidth: Double = 0, minimumHeight: Double = 0) -> CameraFraming? {
+    func fit(_ points: [GeoPoint], altitudes: [Double]? = nil, window: CameraFraming.Window, aspect: Double,
+             pitch: Double, heading: Double, minimumWidth: Double = 0, minimumHeight: Double = 0) -> CameraFraming? {
         var p = pitch
-        var best = CameraFraming.fit(points, window: window, aspect: aspect, pitch: p, heading: heading,
-                                     minimumWidth: minimumWidth, minimumHeight: minimumHeight)
+        var best = CameraFraming.fit(points, altitudes: altitudes, window: window, aspect: aspect, pitch: p,
+                                     heading: heading, minimumWidth: minimumWidth, minimumHeight: minimumHeight)
         for _ in 0..<4 {
             guard let f = best else { return nil }
             let cap = maximumPitch(atAltitude: f.distance * cos(p * .pi / 180))
             guard p > cap + 0.5 else { break }
             p = cap
-            best = CameraFraming.fit(points, window: window, aspect: aspect, pitch: p, heading: heading,
-                                     minimumWidth: minimumWidth, minimumHeight: minimumHeight)
+            best = CameraFraming.fit(points, altitudes: altitudes, window: window, aspect: aspect, pitch: p,
+                                     heading: heading, minimumWidth: minimumWidth, minimumHeight: minimumHeight)
         }
         return best
     }

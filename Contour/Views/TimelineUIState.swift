@@ -128,6 +128,27 @@ struct RouteGeometry {
         return lo
     }
 
+    /// Up to `limit` fixes spread along the item, with their (smoothed) heights, for fitting the camera.
+    /// Flights leave the heights out: the map draws them on the ground, not at cruising altitude.
+    func framingSamples(limit: Int = 150) -> (points: [GeoPoint], altitudes: [Double]?) {
+        let heights: [Double]? = mode == .airplane ? nil : displayAltitudes
+        if isVisit {
+            let mean = heights.map { $0.isEmpty ? 0 : $0.reduce(0, +) / Double($0.count) }
+            return ([center], mean.map { [$0] })
+        }
+        let step = max(1, points.count / limit)
+        var picks = Array(stride(from: 0, to: points.count, by: step))
+        if picks.last != points.count - 1 { picks.append(points.count - 1) }
+        return (picks.map { points[$0] }, heights.map { h in picks.map { h[$0] } })
+    }
+
+    /// The direction that looks up the slope along the item: a ski run is seen from below, so all of it faces the
+    /// camera on MapKit's 3D terrain instead of dropping out of sight behind a ridge.
+    var uphillBearing: Double {
+        guard let first = displayAltitudes.first, let last = displayAltitudes.last, last < first else { return bearing }
+        return (bearing + 180).truncatingRemainder(dividingBy: 360)
+    }
+
     /// Overall direction, for pointing the camera down a ski run.
     var bearing: Double {
         guard let a = points.first, let b = points.last, points.count > 1 else { return 0 }
@@ -195,10 +216,13 @@ final class TimelineUIState {
     /// What MapKit has shown it allows for pitch (see `PitchLimit`), and the last framing, to correct it once.
     @ObservationIgnored private var pitchLimit = PitchLimit()
     @ObservationIgnored private var lastFraming: Framing?
+    /// Screenshot runs log every settled camera next to the one that was asked for.
+    @ObservationIgnored var logsCameras = false
     private let log = Logger(subsystem: "app.contour", category: "camera")
 
     private struct Framing {
         let points: [GeoPoint]
+        let altitudes: [Double]?
         let pitch: Double
         let heading: Double
         let minimumSpan: Double
@@ -266,14 +290,16 @@ final class TimelineUIState {
     }
 
     func frameDay(_ items: [TimelineItem]) {
-        var pts: [GeoPoint] = []
+        var pts: [GeoPoint] = [], heights: [Double]? = []
         for item in items {
-            let g = geometry(for: item)
-            pts += g.isVisit ? [g.center] : Geo.simplify(g.points, tolerance: 25)
+            let sample = geometry(for: item).framingSamples(limit: 60)
+            pts += sample.points
+            if let h = sample.altitudes, heights != nil { heights! += h } else { heights = nil }
         }
         guard !pts.isEmpty else { return }
         withAnimation(Theme.spring) {
-            camera = .camera(cameraFitting(pts, pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
+            camera = .camera(cameraFitting(pts, altitudes: heights, pitch: is3D ? 35 : 0, heading: 0,
+                                           minimumSpan: 600))
         }
     }
 
@@ -294,29 +320,34 @@ final class TimelineUIState {
     }
 
     private func cameraFraming(_ g: RouteGeometry, skiDay: Bool) -> MapCamera {
+        let sample = g.framingSamples()
         if g.isVisit {
-            return cameraFitting([g.center], pitch: is3D ? 55 : 0, heading: 0, minimumSpan: max(380, g.radius * 6))
+            return cameraFitting(sample.points, altitudes: sample.altitudes, pitch: is3D ? 55 : 0, heading: 0,
+                                 minimumSpan: max(380, g.radius * 6))
         }
-        let pts = Geo.simplify(g.points, tolerance: 8)
         let ski = g.mode.isSki || skiDay
-        return cameraFitting(pts, pitch: ski ? 62 : (is3D ? 45 : 0), heading: ski ? g.bearing : 0,
-                      minimumSpan: ski ? 500 : 350)
+        return cameraFitting(sample.points, altitudes: sample.altitudes, pitch: ski ? 62 : (is3D ? 45 : 0),
+                             heading: ski ? g.uphillBearing : 0, minimumSpan: ski ? 500 : 350)
     }
 
     /// A camera that shows `points` between the status chip and the sheet, centred there (see `CameraFraming`),
     /// with the pitch lowered to what MapKit allows at that height.
-    func cameraFitting(_ points: [GeoPoint], pitch: Double, heading: Double, minimumSpan: Double) -> MapCamera {
+    func cameraFitting(_ points: [GeoPoint], altitudes: [Double]? = nil, pitch: Double, heading: Double,
+                       minimumSpan: Double) -> MapCamera {
         let size = screenSize.height > 0 ? screenSize : CGSize(width: 402, height: 874)
         let window = CameraFraming.Window.screen(width: Double(size.width), height: Double(size.height),
                                                  sheetHeight: Double(sheetHeight),
                                                  topInset: Double(topInset) + 50, padding: 22)
-        guard let f = pitchLimit.fit(points, window: window, aspect: Double(size.width / size.height), pitch: pitch,
-                                     heading: heading, minimumWidth: minimumSpan * 0.5,
-                                     minimumHeight: minimumSpan * 0.6) else {
+        // Heights only help where they describe the ground; a spread of kilometres means something else.
+        var heights = altitudes
+        if let h = heights, (h.max() ?? 0) - (h.min() ?? 0) >= 2_500 { heights = nil }
+        guard let f = pitchLimit.fit(points, altitudes: heights, window: window,
+                                     aspect: Double(size.width / size.height), pitch: pitch, heading: heading,
+                                     minimumWidth: minimumSpan * 0.5, minimumHeight: minimumSpan * 0.6) else {
             return MapCamera(centerCoordinate: CLLocationCoordinate2D(), distance: 2_000)
         }
-        lastFraming = Framing(points: points, pitch: f.pitch, heading: heading, minimumSpan: minimumSpan,
-                              distance: f.distance, at: Date(), corrected: false)
+        lastFraming = Framing(points: points, altitudes: heights, pitch: f.pitch, heading: heading,
+                              minimumSpan: minimumSpan, distance: f.distance, at: Date(), corrected: false)
         return MapCamera(centerCoordinate: CLLocationCoordinate2D(latitude: f.center.latitude,
                                                                   longitude: f.center.longitude),
                          distance: f.distance, heading: f.heading, pitch: f.pitch)
@@ -325,6 +356,10 @@ final class TimelineUIState {
     /// The map's camera stopped moving. If it is the camera just asked for but MapKit flattened it, remember the
     /// limit and fit again with the pitch MapKit allows, so the route still sits between the chip and the sheet.
     func cameraSettled(_ actual: MapCamera) {
+        if logsCameras, let last = lastFraming {
+            let c = actual.centerCoordinate
+            log.notice("camera settled: center \(c.latitude, format: .fixed(precision: 5)),\(c.longitude, format: .fixed(precision: 5)) distance \(Int(actual.distance)) pitch \(actual.pitch, format: .fixed(precision: 1)) heading \(actual.heading, format: .fixed(precision: 1)); asked distance \(Int(last.distance)) pitch \(last.pitch, format: .fixed(precision: 1))")
+        }
         guard let last = lastFraming, !last.corrected else { return }
         guard Date().timeIntervalSince(last.at) < 5 else {
             lastFraming = nil
@@ -337,8 +372,8 @@ final class TimelineUIState {
         let altitude = actual.distance * cos(actual.pitch * .pi / 180)
         log.notice("pitch limited: asked \(last.pitch, format: .fixed(precision: 1)) got \(actual.pitch, format: .fixed(precision: 1)) at altitude \(Int(altitude)) m")
         pitchLimit.record(altitude: altitude, pitch: actual.pitch)
-        let corrected = cameraFitting(last.points, pitch: actual.pitch, heading: last.heading,
-                                      minimumSpan: last.minimumSpan)
+        let corrected = cameraFitting(last.points, altitudes: last.altitudes, pitch: actual.pitch,
+                                      heading: last.heading, minimumSpan: last.minimumSpan)
         withAnimation(Theme.spring) { camera = .camera(corrected) }
         // cameraFitting stored a new framing; mark it corrected so this happens at most once per selection.
         if var again = lastFraming {
