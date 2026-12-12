@@ -26,6 +26,7 @@ let package = Package(
                 "Engine/DemoScenario.swift",
                 "Engine/CameraFraming.swift",
                 "Engine/ProfileSmoothing.swift",
+                "Engine/DemoRoutes.swift",
                 "Models/TransportMode.swift",
                 "Services/ExportFormats.swift",
             ]

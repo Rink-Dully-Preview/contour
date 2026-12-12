@@ -14,8 +14,11 @@ Screen widgets. No account, no backend: SwiftData on the phone, JSON/GPX export 
   `CONTOUR_BUNDLE_ID` in `project.yml` if `app.contour.ios` is taken, run on an iPhone. Details: [docs/BUILDING.md](docs/BUILDING.md).
 - **Engine tests:** `swift test` (no Xcode needed; also runs on Linux).
 - **Try it without moving:** Settings → Demo data shows synthetic days around public landmarks (Shibuya, Shinjuku,
-  Yoyogi Park, Roppongi Hills) and a ski day at Happo-one, in a separate in-memory store.
+  Yoyogi Park, Roppongi Hills) and a ski day at Happo-one, in a separate in-memory store. Their paths follow real
+  streets, the Yamanote line, and Happo-one's lifts and pistes (`scripts/build_demo_routes.py`; geometry
+  © OpenStreetMap contributors, ODbL).
 - **Privacy:** location, motion, photos and health data never leave the phone. The optional Google Places key is typed
   in Settings and kept in the Keychain; nothing secret is in this repository.
-- **Design:** OLED black, #0A0A0C sheets, 0.5 pt hairlines, SF Pro for names and SF Mono for every number; route colour
-  means transport mode only. Architecture and algorithms: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Design:** OLED black, #0A0A0C sheets with borderless #121214 cards, round glass map buttons, sliding pills, one
+  spring (0.36 s, 0.86 damping); SF Pro for names, SF Mono for every number. Routes are spline-smoothed, drawn as a
+  soft glow under a crisp core, coloured by transport mode only. Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

@@ -78,33 +78,42 @@ struct ContourMapView: View {
                          showsTraffic: false)
     }
 
+    /// Every route is two strokes on the same smoothed curve: a soft wide glow under a crisp core.
     @MapContentBuilder
     private func route(for item: TimelineItem) -> some MapContent {
         let g = ui.geometry(for: item)
         let dimmed = ui.selectedID != nil
-        MapPolyline(coordinates: g.coordinates)
-            .stroke(item.mode.color.opacity(dimmed ? 0.32 : 1),
-                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round,
-                                       dash: item.mode.dash.map { CGFloat($0) }))
+        MapPolyline(coordinates: g.display)
+            .stroke(item.mode.color.opacity(dimmed ? 0.07 : 0.22), style: Self.glow(width: 10))
+        MapPolyline(coordinates: g.display)
+            .stroke(item.mode.color.opacity(dimmed ? 0.32 : 1), style: Self.core(width: 2.6, mode: item.mode))
     }
 
-    /// The selected trip on top of the others: its whole route faintly, and the bright line drawing in along it.
-    /// Every step of the draw-in is a new map element, because MapKit does not reliably redraw a polyline whose
-    /// coordinates change while its identity stays the same (the selected route sometimes never appeared).
+    /// The selected trip on top of the others: its whole curve as a faint ghost, and the glow and core drawing in
+    /// along it. Every step of the draw-in is a new map element, because MapKit does not reliably redraw a
+    /// polyline whose coordinates change while its identity stays the same.
     @MapContentBuilder
     private func selectedRoute(for item: TimelineItem) -> some MapContent {
         let g = ui.geometry(for: item)
-        let style = StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round,
-                                dash: item.mode.dash.map { CGFloat($0) })
         let step = min(Self.drawSteps, max(0, Int((ui.drawProgress * Double(Self.drawSteps)).rounded(.down))))
         let drawn = step == 0 ? [] : [DrawStep(id: "\(item.id.uuidString)-\(step)",
-                                               coordinates: g.coordinates(progress: Double(step) / Double(Self.drawSteps)))]
-        MapPolyline(coordinates: g.coordinates)
-            .stroke(item.mode.color.opacity(0.22), style: style)
+                                               coordinates: g.displayCoordinates(progress: Double(step) / Double(Self.drawSteps)))]
+        MapPolyline(coordinates: g.display)
+            .stroke(item.mode.color.opacity(0.18), style: Self.core(width: 4.5, mode: item.mode))
         ForEach(drawn) { part in
             MapPolyline(coordinates: part.coordinates)
-                .stroke(item.mode.color, style: style)
+                .stroke(item.mode.color.opacity(0.22), style: Self.glow(width: 15))
+            MapPolyline(coordinates: part.coordinates)
+                .stroke(item.mode.color, style: Self.core(width: 4.5, mode: item.mode))
         }
+    }
+
+    private static func glow(width: CGFloat) -> StrokeStyle {
+        StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+    }
+
+    private static func core(width: CGFloat, mode: TransportMode) -> StrokeStyle {
+        StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: mode.dash.map { CGFloat($0) })
     }
 
     /// Fog: one polygon over (three times) the visible area, with every cleared rectangle cut out of it.

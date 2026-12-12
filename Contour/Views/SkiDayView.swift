@@ -1,8 +1,8 @@
 import Charts
 import SwiftUI
 
-/// The ski day header: runs, vertical drop, top speed and ski distance, counting up when the day opens,
-/// with every run's drop as a bar (lifts in slate between them).
+/// The ski day header: a 2×2 grid of runs, vertical drop, top speed and ski distance (counting up when the day
+/// opens), the day's rhythm as bars (lifts up in slate, runs down in blue), and the lift summary.
 struct SkiDayCard: View {
     let items: [TimelineItem]
 
@@ -17,41 +17,41 @@ struct SkiDayCard: View {
     private struct Leg: Identifiable {
         let id: Int
         let isRun: Bool
-        let value: Double
+        let metres: Double
+        var key: String { String(id) }
     }
 
     private var legs: [Leg] {
         items.filter { $0.mode.isSki }.enumerated().map { i, item in
-            Leg(id: i, isRun: item.mode == .skiing, value: item.mode == .skiing ? item.elevationLoss : item.elevationGain)
+            let isRun = item.mode == .skiing
+            return Leg(id: i, isRun: isRun, metres: isRun ? -item.elevationLoss : item.elevationGain)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
-                Image(systemName: "mountain.2").font(.system(size: 12, weight: .semibold))
+                Image(systemName: "mountain.2.fill").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(TransportMode.skiing.color)
                 InstrumentLabel(text: "Ski day")
                 Spacer()
                 Text("TOP \(Int(topAltitude.rounded())) M").font(Theme.mono(10, .medium)).foregroundStyle(Theme.tertiary)
             }
-            HStack(alignment: .top, spacing: 0) {
-                counter("Runs", Double(runs.count), Fmt.integer)
-                counter("Vertical", vertical, { "\(Int($0.rounded())) m" })
-                counter("Top speed", topSpeed * 3.6, { String(format: "%.1f", $0) }, unit: "km/h")
-                counter("Ski", skiDistance / 1_000, { String(format: "%.1f", $0) }, unit: "km")
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 16) {
+                GridRow {
+                    stat("Runs", Double(runs.count), Fmt.integer)
+                    stat("Vertical", vertical, { "\(Int($0.rounded()))" }, unit: "m")
+                }
+                GridRow {
+                    stat("Top speed", topSpeed * 3.6, { String(format: "%.1f", $0) }, unit: "km/h")
+                    stat("Ski distance", skiDistance / 1_000, { String(format: "%.1f", $0) }, unit: "km")
+                }
             }
-            Chart(legs) { leg in
-                BarMark(x: .value("Leg", leg.id), y: .value("Metres", leg.isRun ? -leg.value : leg.value), width: .ratio(0.55))
-                    .foregroundStyle(leg.isRun ? TransportMode.skiing.color : TransportMode.lift.color.opacity(0.7))
+            if legs.count > 1 {
+                rhythm
             }
-            .chartXAxis(.hidden)
-            .chartYAxis(.hidden)
-            .frame(height: 56)
-            Hairline()
-            HStack(spacing: 14) {
-                Text("\(lifts.count) lifts").font(Theme.mono(11))
-                Text("lift time \(Format.duration(liftTime))").font(Theme.mono(11))
+            HStack(spacing: 12) {
+                Text("\(lifts.count) lifts · \(Format.duration(liftTime))").font(Theme.mono(11))
                 Spacer()
                 Text("\(lifts.filter { $0.detail == "Gondola" }.count) gondola · \(lifts.filter { $0.detail == "Chairlift" }.count) chair")
                     .font(Theme.mono(10))
@@ -60,17 +60,39 @@ struct SkiDayCard: View {
             .foregroundStyle(Theme.secondary)
         }
         .padding(16)
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+        .surfaceCard()
     }
 
-    private func counter(_ label: String, _ value: Double, _ format: @escaping (Double) -> String,
-                         unit: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    /// Every lift (up) and run (down) of the day in order, so the rhythm of the day reads at a glance.
+    /// The x axis is categorical so each leg gets a real bar width.
+    private var rhythm: some View {
+        Chart {
+            ForEach(legs) { leg in
+                BarMark(x: .value("Leg", leg.key), y: .value("Metres", leg.metres), width: .ratio(0.62))
+                    .foregroundStyle(leg.isRun ? TransportMode.skiing.color : TransportMode.lift.color)
+                    .cornerRadius(2.5)
+            }
+            RuleMark(y: .value("Zero", 0))
+                .foregroundStyle(Color.white.opacity(0.08))
+                .lineStyle(StrokeStyle(lineWidth: Theme.hairlineWidth))
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .frame(height: 44)
+    }
+
+    private func stat(_ label: String, _ value: Double, _ format: @escaping (Double) -> String,
+                      unit: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             InstrumentLabel(text: label)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                CountUpTicker(value: value, format: format, font: Theme.mono(22, .semibold))
-                if let unit { Text(unit).font(Theme.mono(10)).foregroundStyle(Theme.secondary) }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                CountUpTicker(value: value, format: format, font: Theme.mono(26, .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if let unit {
+                    Text(unit).font(Theme.mono(11, .medium)).foregroundStyle(Theme.secondary)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

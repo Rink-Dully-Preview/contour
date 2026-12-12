@@ -69,8 +69,8 @@ struct PlaceRow: View {
             Image(systemName: place.symbol)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.secondary)
-                .frame(width: 28, height: 28)
-                .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Theme.surface))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(place.name).font(Theme.sans(15, .semibold)).lineLimit(1)

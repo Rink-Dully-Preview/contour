@@ -59,7 +59,7 @@ struct DayScene: View {
                     .ignoresSafeArea()
                 MapHUD(ui: ui, items: items, isSkiDay: isSkiDay, scope: mapScope)
                     .opacity(ui.detent == .full ? 0 : 1)
-                    .animation(Theme.snap, value: ui.detent)
+                    .animation(Theme.spring, value: ui.detent)
                 ContourSheet(detent: $ui.detent, onHeightChange: { ui.sheetHeight = $0 }) {
                     SheetHeader(ui: ui)
                 } content: { isFull in
@@ -173,8 +173,9 @@ struct MapHUD: View {
                 LiveChip(live: model.live, isDemo: model.isDemo, isLoading: model.demoLoading)
                 MapScaleView(scope: scope)
             }
+            .padding(.top, 8)
             Spacer()
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 InstrumentButton(symbol: "cloud.fog", active: ui.showFog) {
                     withAnimation(Theme.snap) { ui.showFog.toggle() }
                 }
@@ -194,49 +195,47 @@ struct MapHUD: View {
     }
 }
 
-/// The live status chip: activity or place, speed, and what the power engine is doing.
+/// A small glass pill over the map: what is happening now (or that this is demo data), never a heavy box.
 struct LiveChip: View {
     let live: LiveStatus
     let isDemo: Bool
     var isLoading = false
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 6) {
             Circle()
-                .fill(live.isTracking ? (live.powerState == .sleeping ? Theme.tertiary : Color.white) : Theme.tertiary)
-                .frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(Theme.sans(12, .semibold))
-                    .foregroundStyle(Theme.primary)
+                .fill(live.isTracking && live.powerState != .sleeping ? Color.white : Theme.tertiary)
+                .frame(width: 5, height: 5)
+            Text(title)
+                .font(Theme.sans(11, .semibold))
+                .foregroundStyle(Theme.primary)
+                .lineLimit(1)
+            if live.isTracking {
+                Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) },
+                       font: Theme.mono(10, .medium), color: Theme.secondary)
+            } else if let detail {
+                Text(detail)
+                    .font(Theme.mono(9, .medium))
+                    .foregroundStyle(Theme.tertiary)
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    if live.isTracking {
-                        Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) },
-                               font: Theme.mono(10, .medium), color: Theme.secondary)
-                        Text(live.powerState.title.uppercased())
-                            .font(Theme.mono(9, .medium))
-                            .foregroundStyle(Theme.tertiary)
-                    } else {
-                        Text(isDemo ? (isLoading ? "BUILDING DAYS…" : "PUBLIC LANDMARKS") : "PAUSED")
-                            .font(Theme.mono(9, .medium))
-                            .foregroundStyle(Theme.tertiary)
-                    }
-                }
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
-        .instrumentBackground(cornerRadius: 10)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .glassCapsule()
+        .animation(Theme.snap, value: isLoading)
     }
 
     private var title: String {
-        if isDemo { return "Demo data" }
+        if isDemo { return "Demo" }
         guard live.isTracking else { return "Not recording" }
         if let mode = live.mode { return mode.liveTitle }
         return live.placeName ?? "Stationary"
+    }
+
+    private var detail: String? {
+        if isDemo { return isLoading ? "BUILDING DAYS…" : "PUBLIC LANDMARKS" }
+        return live.isTracking ? nil : "PAUSED"
     }
 }
 
@@ -271,11 +270,11 @@ struct SheetHeader: View {
                 .disabled(isToday)
                 Spacer()
                 Button { ui.showSettings = true } label: {
-                    Image(systemName: "slider.horizontal.3").font(.system(size: 15, weight: .medium))
-                        .frame(width: 34, height: 34)
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .semibold))
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Theme.surface))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScale())
             }
             .foregroundStyle(Theme.primary)
             PillTabs(selection: $ui.tab, tabs: SheetTab.allCases) { $0.title }
@@ -302,7 +301,7 @@ struct SheetHeader: View {
 
     private func shift(_ days: Int) {
         guard let next = Calendar.current.date(byAdding: .day, value: days, to: ui.day) else { return }
-        withAnimation(Theme.snap) { ui.day = Calendar.current.startOfDay(for: next) }
+        withAnimation(Theme.spring) { ui.day = Calendar.current.startOfDay(for: next) }
     }
 }
 
@@ -328,10 +327,9 @@ struct LiveStrip: View {
                    font: Theme.mono(12, .medium), color: Theme.secondary)
         }
         .foregroundStyle(Theme.primary)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
         .padding(.horizontal, 12)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+        .surfaceCard(cornerRadius: 12)
     }
 }
 
@@ -356,7 +354,7 @@ struct SheetBody: View {
             }
         }
         .transition(.opacity)
-        .animation(Theme.snap, value: ui.tab)
+        .animation(Theme.spring, value: ui.tab)
     }
 }
 
@@ -374,10 +372,11 @@ struct CalendarSheet: View {
                 day = Calendar.current.startOfDay(for: picked)
                 dismiss()
             } label: {
-                Text("Show day").font(Theme.sans(15, .semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+                Text("Show day").font(Theme.sans(15, .semibold)).foregroundStyle(Color.black)
+                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(Capsule().fill(Color.white))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScale())
         }
         .padding(18)
         .onAppear { picked = day }

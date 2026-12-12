@@ -260,6 +260,78 @@ enum Geo {
         return zip(points, keep).compactMap { $1 ? $0 : nil }
     }
 
+    /// A smooth curve through the points for drawing: noise below `tolerance` metres is simplified away, then a
+    /// centripetal Catmull–Rom spline (no loops or cusps, unlike the uniform kind) is sampled every `spacing` metres.
+    /// The curve passes through every kept point, so corners stay where the road turns, just rounded.
+    static func smoothPath(_ points: [GeoPoint], tolerance: Double = 3, spacing: Double = 8) -> [GeoPoint] {
+        var kept: [GeoPoint] = []
+        for p in simplify(points, tolerance: tolerance) where kept.last.map({ distance($0, p) > 0.5 }) ?? true {
+            kept.append(p)
+        }
+        guard kept.count > 2 else { return kept }
+        let proj = LocalProjection(origin: kept[0])
+        let xy = kept.map { proj.project($0) }
+        var out: [GeoPoint] = [kept[0]]
+        out.reserveCapacity(kept.count * 4)
+        for i in 0..<(xy.count - 1) {
+            let p1 = xy[i], p2 = xy[i + 1]
+            // Phantom end points mirror the first and last segments.
+            let p0 = i > 0 ? xy[i - 1] : (x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y)
+            let p3 = i + 2 < xy.count ? xy[i + 2] : (x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y)
+            let length = hypot(p2.x - p1.x, p2.y - p1.y)
+            let steps = min(32, max(1, Int((length / spacing).rounded(.up))))
+            for k in 1...steps {
+                let q = catmullRom(p0, p1, p2, p3, Double(k) / Double(steps))
+                out.append(proj.unproject(x: q.x, y: q.y))
+            }
+        }
+        return out
+    }
+
+    /// Centripetal (alpha 0.5) Catmull–Rom between p1 and p2 at `u` in 0...1.
+    private static func catmullRom(_ p0: (x: Double, y: Double), _ p1: (x: Double, y: Double),
+                                   _ p2: (x: Double, y: Double), _ p3: (x: Double, y: Double),
+                                   _ u: Double) -> (x: Double, y: Double) {
+        func knot(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double)) -> Double {
+            max(1e-4, pow(hypot(b.x - a.x, b.y - a.y), 0.5))
+        }
+        let t0 = 0.0, t1 = t0 + knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3)
+        let t = t1 + (t2 - t1) * u
+        func lerp(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double), _ ta: Double, _ tb: Double)
+            -> (x: Double, y: Double) {
+            let w = (t - ta) / (tb - ta)
+            return (a.x + (b.x - a.x) * w, a.y + (b.y - a.y) * w)
+        }
+        let a1 = lerp(p0, p1, t0, t1), a2 = lerp(p1, p2, t1, t2), a3 = lerp(p2, p3, t2, t3)
+        let b1 = lerp(a1, a2, t0, t2), b2 = lerp(a2, a3, t1, t3)
+        return lerp(b1, b2, t1, t2)
+    }
+
+    /// Google's encoded polyline format at 1e-5 degrees (the demo's real paths are stored this way).
+    static func decodePolyline(_ encoded: String) -> [GeoPoint] {
+        let bytes = Array(encoded.utf8)
+        var points: [GeoPoint] = []
+        var index = 0, lat = 0, lon = 0
+        func next() -> Int? {
+            var result = 0, shift = 0
+            while index < bytes.count {
+                let b = Int(bytes[index]) - 63
+                index += 1
+                result |= (b & 0x1F) << shift
+                shift += 5
+                if b < 0x20 { return (result & 1) != 0 ? ~(result >> 1) : result >> 1 }
+            }
+            return nil
+        }
+        while index < bytes.count {
+            guard let dLat = next(), let dLon = next() else { break }
+            lat += dLat
+            lon += dLon
+            points.append(GeoPoint(Double(lat) / 1e5, Double(lon) / 1e5))
+        }
+        return points
+    }
+
     private static func perpendicularDistance(_ p: (x: Double, y: Double), _ a: (x: Double, y: Double),
                                               _ b: (x: Double, y: Double)) -> Double {
         let dx = b.x - a.x, dy = b.y - a.y

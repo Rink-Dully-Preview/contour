@@ -51,7 +51,7 @@ enum DemoScenario {
                                              category: "station", locality: "Shibuya")
     static let happoBase = DemoLandmark(name: "Happo-one Base", point: GeoPoint(36.6985, 137.8405),
                                         category: "skiing", locality: "Hakuba")
-    static let usagidaira = DemoLandmark(name: "Usagidaira", point: GeoPoint(36.7002, 137.8216),
+    static let usagidaira = DemoLandmark(name: "Usagidaira", point: GeoPoint(36.6984, 137.8163),
                                          category: "skiing", locality: "Hakuba")
 
     static var landmarks: [DemoLandmark] {
@@ -89,103 +89,85 @@ enum DemoScenario {
 
     // MARK: Days
 
+    /// Where the afternoon bus leaves from, on the road south of Shinjuku station's west side.
+    static let busStop = GeoPoint(35.68757, 139.69937)
+
+    /// A city day along real streets, paths and the Yamanote line (see `DemoRoutes`).
     static func cityDay(on day: Date, calendar: Calendar, seed: UInt64 = 2026) -> [GeoSample] {
         var b = TrackBuilder(seed: seed, start: time(day, 7, 50, calendar), baseAltitude: 38)
         let park = yoyogiPark.point
         b.stay(at: park, until: time(day, 8, 40, calendar))
-        b.travel(runLoop(around: park), style: .run)
+        b.travel(DemoRoutes.run, style: .run)
         b.stay(at: GeoPoint(35.6719, 139.6953), minutes: 10)
-        b.travel([
-            GeoPoint(35.6719, 139.6953), GeoPoint(35.6702, 139.6978), GeoPoint(35.6688, 139.6987),
-            GeoPoint(35.6660, 139.6990), GeoPoint(35.6630, 139.6992), GeoPoint(35.6611, 139.6999),
-            GeoPoint(35.6597, 139.7006), GeoPoint(35.6584, 139.7012),
-        ], style: .walk, stopsAt: [0.45, 0.82])
+        b.travel(DemoRoutes.walkToShibuya, style: .walk, stopsAt: [0.45, 0.82])
         b.stay(at: GeoPoint(35.6582, 139.7014), minutes: 2, interval: 30)
-        let yamanote = [
-            GeoPoint(35.6582, 139.7014), GeoPoint(35.6620, 139.7030), GeoPoint(35.6660, 139.7034),
-            GeoPoint(35.6702, 139.7027), GeoPoint(35.6740, 139.7022), GeoPoint(35.6785, 139.7016),
-            GeoPoint(35.6830, 139.7020), GeoPoint(35.6862, 139.7007), GeoPoint(35.6896, 139.7006),
-        ]
+        let yamanote = DemoRoutes.yamanote
         b.travel(yamanote, style: .train, stopsAt: [fraction(of: GeoPoint(35.6702, 139.7027), along: yamanote),
                                                     fraction(of: GeoPoint(35.6830, 139.7020), along: yamanote)])
-        b.travel([
-            GeoPoint(35.6896, 139.7006), GeoPoint(35.6893, 139.7040), GeoPoint(35.6885, 139.7064),
-            GeoPoint(35.6873, 139.7082), GeoPoint(35.6860, 139.7094), GeoPoint(35.6852, 139.7101),
-        ], style: .walk, stopsAt: [0.5])
+        b.travel(DemoRoutes.walkToGyoen, style: .walk, stopsAt: [0.5])
         b.stay(at: shinjukuGyoen.point, until: time(day, 11, 40, calendar), spread: 25)
-        b.travel([
-            GeoPoint(35.6852, 139.7101), GeoPoint(35.6873, 139.7082), GeoPoint(35.6889, 139.7031),
-            GeoPoint(35.6906, 139.6990), GeoPoint(35.6902, 139.6950), GeoPoint(35.6896, 139.6917),
-        ], style: .walk, stopsAt: [0.3, 0.68])
+        b.travel(DemoRoutes.walkToTMG, style: .walk, stopsAt: [0.3, 0.68])
         b.stay(at: metropolitanGovernment.point, until: time(day, 13, 20, calendar))
-        b.travel([GeoPoint(35.6896, 139.6917), GeoPoint(35.6884, 139.6925)], style: .walk)
-        b.stay(at: GeoPoint(35.6884, 139.6925), minutes: 3, interval: 30)
-        let bus = [
-            GeoPoint(35.6884, 139.6925), GeoPoint(35.6855, 139.6936), GeoPoint(35.6800, 139.6962),
-            GeoPoint(35.6742, 139.6990), GeoPoint(35.6690, 139.7009), GeoPoint(35.6640, 139.7016),
-            GeoPoint(35.6600, 139.7021), GeoPoint(35.6587, 139.7022),
-        ]
-        b.travel(bus, style: .bus, stopsAt: stride(from: 0.1, through: 0.9, by: 0.1).map { $0 })
+        b.travel(DemoRoutes.walkToBusStop, style: .walk, stopsAt: [0.5])
+        b.stay(at: busStop, minutes: 3, interval: 30)
+        b.travel(DemoRoutes.bus, style: .bus, stopsAt: stride(from: 0.1, through: 0.9, by: 0.1).map { $0 })
         b.stay(at: scrambleSquare.point, until: time(day, 16, 40, calendar))
-        b.travel([
-            GeoPoint(35.6585, 139.7022), GeoPoint(35.6610, 139.6998), GeoPoint(35.6640, 139.6962),
-            GeoPoint(35.6668, 139.6950), GeoPoint(35.6690, 139.6940), GeoPoint(35.6705, 139.6943),
-            GeoPoint(35.6716, 139.6949),
-        ], style: .cycle, stopsAt: [0.35, 0.7])
+        b.travel(DemoRoutes.cycle, style: .cycle, stopsAt: [0.35, 0.7])
         b.stay(at: park, until: time(day, 18, 30, calendar))
-        b.travel([
-            GeoPoint(35.6716, 139.6949), GeoPoint(35.6690, 139.6985), GeoPoint(35.6668, 139.7045),
-            GeoPoint(35.6652, 139.7118), GeoPoint(35.6633, 139.7198), GeoPoint(35.6620, 139.7258),
-            GeoPoint(35.6605, 139.7292),
-        ], style: .car, stopsAt: [0.22, 0.47, 0.76])
+        b.travel(DemoRoutes.drive, style: .car, stopsAt: [0.22, 0.47, 0.76])
         b.stay(at: roppongiHills.point, until: time(day, 21, 30, calendar))
-        b.travel([GeoPoint(35.6605, 139.7292), GeoPoint(35.6615, 139.7305), GeoPoint(35.6627, 139.7313)], style: .walk)
+        b.travel(DemoRoutes.walkToRoppongi, style: .walk)
         b.stay(at: GeoPoint(35.6627, 139.7313), minutes: 1.5, interval: 30)
         b.silent(minutes: 14, thenAt: GeoPoint(35.6582, 139.7014))
         b.stay(at: shibuyaStation.point, minutes: 25)
         return b.samples
     }
 
+    /// A ski day at Happo-one on the real Adam gondola, Alpen quad chair and pistes (see `DemoRoutes`).
     static func skiDay(on day: Date, calendar: Calendar) -> [GeoSample] {
         let base = happoBase.point
-        let gondolaFoot = GeoPoint(36.6990, 137.8385), gondolaTop = GeoPoint(36.7000, 137.8210)
-        let chairFoot = GeoPoint(36.7003, 137.8200), chairTop = GeoPoint(36.7010, 137.8120)
+        let gondola = DemoRoutes.gondola, alpen = DemoRoutes.alpenQuad
+        let gondolaFoot = gondola[0], gondolaTop = gondola[gondola.count - 1]
+        let chairFoot = alpen[0], chairTop = alpen[alpen.count - 1]
         let lowAlt = 775.0, midAlt = 1_400.0, topAlt = 1_680.0
         var b = TrackBuilder(seed: 7, start: time(day, 8, 40, calendar), baseAltitude: 770)
         b.stay(at: base, until: time(day, 9, 15, calendar), altitude: 770)
-        b.travel([base, gondolaFoot], style: .walk, altitudes: [770, lowAlt])
+        let walkIn = DemoRoutes.walkToGondola
+        b.travel(walkIn, style: .walk, altitudes: linearAltitudes(walkIn, from: 770, to: lowAlt))
         b.stay(at: gondolaFoot, minutes: 3, interval: 20, spread: 4, altitude: lowAlt)
-        b.travel([gondolaFoot, gondolaTop], style: .gondola, altitudes: [lowAlt, midAlt])
+        b.travel(gondola, style: .gondola, altitudes: linearAltitudes(gondola, from: lowAlt, to: midAlt))
         b.stay(at: gondolaTop, minutes: 1, interval: 15, spread: 4, altitude: midAlt)
         b.travel([gondolaTop, chairFoot], style: .walk, altitudes: [midAlt, midAlt + 5])
 
-        func upperLap(_ b: inout TrackBuilder, stopMidRun: Bool) {
+        func upperLap(_ b: inout TrackBuilder, lap: Int, stopMidRun: Bool) {
             b.stay(at: chairFoot, minutes: 1.5, interval: 15, spread: 4, altitude: midAlt + 5)
-            b.travel([chairFoot, chairTop], style: .chairlift, altitudes: [midAlt + 5, topAlt])
+            b.travel(alpen, style: .chairlift, altitudes: linearAltitudes(alpen, from: midAlt + 5, to: topAlt))
             b.stay(at: chairTop, minutes: 1, interval: 15, spread: 4, altitude: topAlt)
-            let run = winding(from: chairTop, to: chairFoot, turns: 4, amplitude: 110)
+            let run = carve(lap % 2 == 0 ? DemoRoutes.upperRunA : DemoRoutes.upperRunB, amplitude: 14,
+                            wavelength: 70, seed: UInt64(lap))
             b.travel(run, style: .ski, stopsAt: stopMidRun ? [0.55] : [],
                      altitudes: linearAltitudes(run, from: topAlt, to: midAlt + 5))
         }
-        func lowerRun(_ b: inout TrackBuilder) {
-            let run = winding(from: gondolaTop, to: gondolaFoot, turns: 5, amplitude: 150)
+        func lowerRun(_ b: inout TrackBuilder, lap: Int) {
+            let run = carve(DemoRoutes.lowerRun, amplitude: 16, wavelength: 80, seed: 100 + UInt64(lap))
             b.travel(run, style: .ski, stopsAt: [0.5], altitudes: linearAltitudes(run, from: midAlt, to: lowAlt))
         }
 
-        for lap in 0..<4 { upperLap(&b, stopMidRun: lap == 1) }
+        for lap in 0..<4 { upperLap(&b, lap: lap, stopMidRun: lap == 1) }
         b.travel([chairFoot, usagidaira.point], style: .walk, altitudes: [midAlt + 5, midAlt + 8])
         b.stay(at: usagidaira.point, minutes: 45, interval: 60, spread: 10, altitude: midAlt + 8)
         b.travel([usagidaira.point, chairFoot], style: .walk, altitudes: [midAlt + 8, midAlt + 5])
-        for lap in 0..<2 { upperLap(&b, stopMidRun: lap == 0) }
+        for lap in 4..<6 { upperLap(&b, lap: lap, stopMidRun: lap == 4) }
         b.travel([chairFoot, gondolaTop], style: .walk, altitudes: [midAlt + 5, midAlt])
-        lowerRun(&b)
-        for _ in 0..<2 {
+        lowerRun(&b, lap: 0)
+        for lap in 1..<3 {
             b.stay(at: gondolaFoot, minutes: 2, interval: 20, spread: 4, altitude: lowAlt)
-            b.travel([gondolaFoot, gondolaTop], style: .gondola, altitudes: [lowAlt, midAlt])
+            b.travel(gondola, style: .gondola, altitudes: linearAltitudes(gondola, from: lowAlt, to: midAlt))
             b.stay(at: gondolaTop, minutes: 1, interval: 15, spread: 4, altitude: midAlt)
-            lowerRun(&b)
+            lowerRun(&b, lap: lap)
         }
-        b.travel([gondolaFoot, base], style: .walk, altitudes: [lowAlt, 770])
+        let walkOut = Array(walkIn.reversed())
+        b.travel(walkOut, style: .walk, altitudes: linearAltitudes(walkOut, from: lowAlt, to: 770))
         b.stay(at: base, minutes: 35, altitude: 770)
         return b.samples
     }
@@ -203,37 +185,32 @@ enum DemoScenario {
         return cum[i] / total
     }
 
-    /// Two laps of an oval path inside the park, starting and ending at the centre.
-    static func runLoop(around c: GeoPoint) -> [GeoPoint] {
-        var pts = [c]
-        for lap in 0..<2 {
-            for k in 0...24 {
-                if lap == 1 && k == 0 { continue }
-                let a = Double(k) / 24 * 2 * .pi
-                let east = 380 * cos(a), north = 300 * sin(a)
-                let p = LocalProjection(origin: c).unproject(x: east, y: north)
-                pts.append(p)
-            }
+    /// A skier's track down a piste: its centre line with S-turns either side, easing in and out at the ends.
+    static func carve(_ path: [GeoPoint], amplitude: Double, wavelength: Double, seed: UInt64) -> [GeoPoint] {
+        let dense = resample(path, every: 6)
+        guard dense.count > 2 else { return path }
+        let proj = LocalProjection(origin: dense[0])
+        let xy = dense.map { proj.project($0) }
+        let cum = Geo.cumulativeDistances(dense)
+        let total = cum.last ?? 0
+        var rng = SeededRandom(seed: seed)
+        let phase = rng.uniform(0, 2 * .pi)
+        return xy.indices.map { i in
+            let a = xy[max(0, i - 2)], b = xy[min(xy.count - 1, i + 2)]
+            let len = max(1e-6, hypot(b.x - a.x, b.y - a.y))
+            let nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len
+            let taper = min(1, cum[i] / 40, (total - cum[i]) / 40)
+            let offset = amplitude * taper * sin(2 * .pi * cum[i] / wavelength + phase)
+            return proj.unproject(x: xy[i].x + nx * offset, y: xy[i].y + ny * offset)
         }
-        pts.append(c)
-        return pts
     }
 
-    /// A ski run: the fall line from a to b with S-turns either side.
-    static func winding(from a: GeoPoint, to b: GeoPoint, turns: Int, amplitude: Double) -> [GeoPoint] {
-        let proj = LocalProjection(origin: a)
-        let end = proj.project(b)
-        let len = hypot(end.x, end.y)
-        let ux = end.x / len, uy = end.y / len
-        let nx = -uy, ny = ux
-        var pts: [GeoPoint] = []
-        let steps = turns * 8
-        for i in 0...steps {
-            let t = Double(i) / Double(steps)
-            let offset = amplitude * sin(t * Double(turns) * .pi) * sin(t * .pi)
-            pts.append(proj.unproject(x: end.x * t + nx * offset, y: end.y * t + ny * offset))
-        }
-        return pts
+    /// Points every `step` metres along a path.
+    static func resample(_ path: [GeoPoint], every step: Double) -> [GeoPoint] {
+        let cum = Geo.cumulativeDistances(path)
+        guard let total = cum.last, total > step else { return path }
+        let n = Int(total / step)
+        return (0...n).compactMap { Geo.point(along: path, cumulative: cum, at: Double($0) / Double(n)) }
     }
 
     static func linearAltitudes(_ path: [GeoPoint], from a: Double, to b: Double) -> [Double] {

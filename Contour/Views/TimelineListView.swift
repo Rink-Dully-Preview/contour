@@ -53,7 +53,7 @@ struct TimelineTab: View {
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y + $0.contentInsets.top }) { _, offset in
             if isFull && offset < -70 {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { ui.detent = .half }
+                withAnimation(Theme.spring) { ui.detent = .half }
             }
         }
         .sensoryFeedback(.selection, trigger: ui.selectedID)

@@ -1,32 +1,30 @@
 import SwiftUI
 
-/// Text tabs with a sliding underline that springs between them (no chunky tab bar).
+/// Text tabs with a soft pill that slides to the chosen tab (matched geometry, one shared spring).
 struct PillTabs<T: Hashable>: View {
     @Binding var selection: T
     let tabs: [T]
     let title: (T) -> String
-    @Namespace private var underline
+    @Namespace private var pill
 
     var body: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 2) {
             ForEach(tabs, id: \.self) { tab in
                 Button {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) { selection = tab }
+                    withAnimation(Theme.spring) { selection = tab }
                 } label: {
-                    VStack(spacing: 7) {
-                        Text(title(tab))
-                            .font(Theme.sans(13, .semibold))
-                            .foregroundStyle(selection == tab ? Theme.primary : Theme.tertiary)
-                        ZStack {
-                            Color.clear.frame(height: 2)
+                    Text(title(tab))
+                        .font(Theme.sans(13, .semibold))
+                        .foregroundStyle(selection == tab ? Theme.primary : Theme.tertiary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background {
                             if selection == tab {
-                                Capsule().fill(Color.white).frame(height: 2)
-                                    .matchedGeometryEffect(id: "underline", in: underline)
+                                Capsule().fill(Theme.selection).matchedGeometryEffect(id: "pill", in: pill)
                             }
                         }
-                    }
-                    .fixedSize()
-                    .contentShape(Rectangle())
+                        .fixedSize()
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -36,7 +34,7 @@ struct PillTabs<T: Hashable>: View {
     }
 }
 
-/// A capsule segmented control whose white pill slides to the chosen option.
+/// A segmented control on a borderless surface track; the selected pill slides between options.
 struct PillSegment<T: Hashable>: View {
     @Binding var selection: T
     let options: [T]
@@ -47,16 +45,16 @@ struct PillSegment<T: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self) { option in
                 Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { selection = option }
+                    withAnimation(Theme.spring) { selection = option }
                 } label: {
                     Text(title(option))
                         .font(Theme.sans(12, .semibold))
-                        .foregroundStyle(selection == option ? Color.black : Theme.secondary)
+                        .foregroundStyle(selection == option ? Theme.primary : Theme.tertiary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background {
                             if selection == option {
-                                Capsule().fill(Color.white).matchedGeometryEffect(id: "pill", in: pill)
+                                Capsule().fill(Theme.selection).matchedGeometryEffect(id: "pill", in: pill)
                             }
                         }
                         .contentShape(Capsule())
@@ -65,7 +63,7 @@ struct PillSegment<T: Hashable>: View {
             }
         }
         .padding(3)
-        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+        .background(Capsule().fill(Theme.surface))
         .sensoryFeedback(.selection, trigger: selection)
     }
 }

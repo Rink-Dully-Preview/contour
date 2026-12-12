@@ -71,8 +71,9 @@ struct ContourSheet<Header: View, Content: View>: View {
             }
             .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous))
             .overlay {
+                // A faint lit edge where the sheet meets the map, not an outline.
                 UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth)
+                    .strokeBorder(Color.white.opacity(0.07), lineWidth: Theme.hairlineWidth)
             }
             .position(x: geo.size.width / 2, y: geo.size.height - (height + bottom) / 2)
             .onChange(of: height, initial: true) { _, h in onHeightChange(h + bottom) }
@@ -91,7 +92,7 @@ struct ContourSheet<Header: View, Content: View>: View {
                 let target = SheetDetent.allCases.min {
                     abs(metrics.height($0) - projected) < abs(metrics.height($1) - projected)
                 } ?? detent
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                withAnimation(Theme.spring) {
                     detent = target
                     drag = 0
                 }

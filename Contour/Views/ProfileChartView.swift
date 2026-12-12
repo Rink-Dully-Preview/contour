@@ -86,11 +86,11 @@ struct ProfileChartView: View {
             ForEach(pts) { p in
                 AreaMark(x: .value("km", p.km), yStart: .value("base", base), yEnd: .value("value", value(p)))
                     .foregroundStyle(mode.color.opacity(0.10))
-                    .interpolationMethod(.monotone)
+                    .interpolationMethod(.catmullRom)
                 LineMark(x: .value("km", p.km), y: .value("value", value(p)))
                     .foregroundStyle(mode.color)
                     .lineStyle(StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.monotone)
+                    .interpolationMethod(.catmullRom)
             }
             if let i = ui.scrubIndex, geometry.cumulative.indices.contains(i) {
                 RuleMark(x: .value("km", geometry.cumulative[i] / 1_000))

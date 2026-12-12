@@ -36,6 +36,11 @@ struct RouteGeometry {
     let displayAltitudes: [Double]
     let displaySpeeds: [Double]
     let times: [Date]
+    /// The route as drawn on the map: GPS jitter simplified away, then a centripetal Catmull–Rom curve
+    /// (`Geo.smoothPath`), so lines bend with the road instead of zig-zagging between fixes.
+    let displayPoints: [GeoPoint]
+    let display: [CLLocationCoordinate2D]
+    let displayCumulative: [Double]
 
     var length: Double { cumulative.last ?? 0 }
 
@@ -77,6 +82,25 @@ struct RouteGeometry {
         displaySpeeds = ProfileSmoothing.smooth(spds, cumulative: cumulative,
                                                 halfWindow: ProfileSmoothing.halfWindow(forLength: length, minimum: 8) / 2)
         times = ts
+        let curve = item.isVisit ? [item.center] : Geo.smoothPath(pts, tolerance: 3, spacing: 8)
+        displayPoints = curve
+        display = curve.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+        displayCumulative = Geo.cumulativeDistances(curve)
+    }
+
+    /// The first part of the drawn curve, for the draw-in animation.
+    func displayCoordinates(progress: Double) -> [CLLocationCoordinate2D] {
+        guard progress < 1 else { return display }
+        return Geo.trim(displayPoints, cumulative: displayCumulative, to: progress)
+            .map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+    }
+
+    /// Where fix `i` sits on the drawn curve (the same share of the route's length), for the scrub marker.
+    func displayCoordinate(forIndex i: Int) -> CLLocationCoordinate2D? {
+        guard cumulative.indices.contains(i) else { return nil }
+        guard length > 0, displayPoints.count > 1 else { return coordinates[i] }
+        return Geo.point(along: displayPoints, cumulative: displayCumulative, at: cumulative[i] / length)
+            .map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
     }
 
     /// `trim(from: 0, to: progress)` for the map: the first part of the line by length.
@@ -266,7 +290,7 @@ final class TimelineUIState {
             return
         }
         scrubIndex = i
-        scrubCoordinate = geometry.coordinates[i]
+        scrubCoordinate = geometry.displayCoordinate(forIndex: i) ?? geometry.coordinates[i]
     }
 
     private func cameraFraming(_ g: RouteGeometry, skiDay: Bool) -> MapCamera {
@@ -315,7 +339,7 @@ final class TimelineUIState {
         pitchLimit.record(altitude: altitude, pitch: actual.pitch)
         let corrected = cameraFitting(last.points, pitch: actual.pitch, heading: last.heading,
                                       minimumSpan: last.minimumSpan)
-        withAnimation(.smooth(duration: 0.35)) { camera = .camera(corrected) }
+        withAnimation(Theme.spring) { camera = .camera(corrected) }
         // cameraFitting stored a new framing; mark it corrected so this happens at most once per selection.
         if var again = lastFraming {
             again.corrected = true

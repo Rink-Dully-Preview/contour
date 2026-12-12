@@ -1,18 +1,25 @@
 import SwiftUI
 
-/// Swiss topographic instrument: OLED black, translucent near-black sheets, 0.5 pt hairlines, no shadows,
-/// no glows, colour only for transport modes. SF Pro for names, SF Mono with monospaced digits for every number.
+/// Swiss topographic instrument: OLED black, translucent near-black sheets, cards as quiet layered surfaces
+/// rather than outlined boxes, no shadows, colour only for transport modes. SF Pro for names, SF Mono with
+/// monospaced digits for every number.
 enum Theme {
     static let canvas = Color.black
     static let sheet = Color(hex: 0x0A0A0C)
+    /// A card or control on the sheet: one step lighter than the sheet, no border.
+    static let surface = Color(hex: 0x121214)
+    /// The selected pill inside a surface.
+    static let selection = Color.white.opacity(0.13)
     static let hairline = Color.white.opacity(0.12)
     static let hairlineWidth: CGFloat = 0.5
     static let primary = Color.white
     static let secondary = Color.white.opacity(0.56)
     static let tertiary = Color.white.opacity(0.34)
     static let fill = Color.white.opacity(0.06)
-    static let spring = Animation.spring(response: 0.45, dampingFraction: 0.86)
-    static let snap = Animation.spring(response: 0.32, dampingFraction: 0.82)
+    /// Sheet detents, day changes, tab and pill slides, and camera moves all share one spring.
+    static let spring = Animation.spring(response: 0.36, dampingFraction: 0.86)
+    /// Small state changes (a button turning on, a row highlighting).
+    static let snap = Animation.spring(response: 0.28, dampingFraction: 0.86)
 
     /// SF Mono for numbers that must not jitter.
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
@@ -133,7 +140,7 @@ struct VisitDot: View {
     }
 }
 
-/// Square instrument button with a hairline border on translucent black.
+/// Round glass button over the map: ultra-thin material, white when switched on.
 struct InstrumentButton: View {
     let symbol: String
     var active = false
@@ -142,21 +149,46 @@ struct InstrumentButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(active ? Color.black : Color.white)
-                .frame(width: 40, height: 40)
+                .frame(width: 42, height: 42)
                 .background {
                     ZStack {
-                        Rectangle().fill(.ultraThinMaterial)
-                        Rectangle().fill(active ? Color.white : Theme.sheet.opacity(0.7))
+                        Circle().fill(.ultraThinMaterial)
+                        Circle().fill(active ? Color.white : Color.black.opacity(0.22))
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: Theme.hairlineWidth))
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
+        .animation(Theme.snap, value: active)
         .sensoryFeedback(.selection, trigger: active)
+    }
+}
+
+/// Shrinks a little while pressed, springing back on release.
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(Theme.snap, value: configuration.isPressed)
+    }
+}
+
+extension View {
+    /// Glass for small things floating over the map (chips, the compass column).
+    func glassCapsule() -> some View {
+        background {
+            ZStack {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(Color.black.opacity(0.22))
+            }
+        }
+    }
+
+    /// A card on the sheet: the surface colour with continuous corners, no outline.
+    func surfaceCard(cornerRadius: CGFloat = 18) -> some View {
+        background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(Theme.surface))
     }
 }
 
@@ -179,18 +211,5 @@ struct HairlineAction: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-extension View {
-    /// The sheet material: #0A0A0C over ultra-thin material, no shadow.
-    func instrumentBackground(cornerRadius: CGFloat = 0) -> some View {
-        background {
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                Rectangle().fill(Theme.sheet.opacity(0.82))
-            }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
     }
 }
