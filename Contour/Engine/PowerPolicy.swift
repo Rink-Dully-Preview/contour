@@ -23,7 +23,7 @@ enum PowerState: String, Codable, CaseIterable, Sendable {
 
 /// Location-manager settings for a power state, without CoreLocation types so it stays testable.
 struct PowerConfig: Equatable, Sendable {
-    enum Accuracy: String, Sendable { case navigation, best, tenMeters, hundredMeters, kilometer }
+    enum Accuracy: String, Sendable { case navigation, best, tenMeters, hundredMeters, kilometer, threeKilometers }
 
     var accuracy: Accuracy
     var distanceFilter: Double
@@ -34,12 +34,16 @@ struct PowerConfig: Equatable, Sendable {
 
 /// The adaptive power engine's state machine.
 ///
-/// Stay within 40 m for 2 minutes and it idles; stay 6 minutes and it sleeps (GPS off, relying on CLVisit,
-/// significant changes and a wake region). Moving more than 60 m from the anchor, or CoreMotion reporting
-/// steady movement, wakes it straight to active; sustained speed above 9 m/s (or a ski run) goes to precision.
+/// Stay within 40 m for 2 minutes and it idles; stay 6 minutes (15 near a station, where people wait for trains)
+/// and it sleeps: precise GPS off, but coarse cell/Wi-Fi updates keep running so the app is never suspended,
+/// and CoreMotion, `CLVisit` departures, significant changes or leaving the wake region bring it straight back.
+/// Moving more than 60 m from the anchor (more when the fix itself is vague, so indoor drift does not wake it),
+/// or CoreMotion reporting steady movement, wakes it to active; sustained speed above 9 m/s goes to precision.
+/// It never sleeps in a vehicle (a train held at a signal, a bus in traffic).
 struct PowerPolicy: Sendable {
     var idleAfter: TimeInterval = 120
     var sleepAfter: TimeInterval = 360
+    var sleepAfterNearTransit: TimeInterval = 900
     var anchorRadius = 40.0
     var wakeDistance = 60.0
     var precisionSpeed = 9.0
@@ -48,13 +52,18 @@ struct PowerPolicy: Sendable {
     private(set) var anchor: GeoPoint?
     private(set) var anchorSince: Date?
     private var fastSince: Date?
+    private var inVehicle = false
+    private var nearTransit = false
 
     init() {}
 
     static func config(for state: PowerState, lowPower: Bool) -> PowerConfig {
         switch state {
         case .sleeping:
-            return PowerConfig(accuracy: .kilometer, distanceFilter: 500, standardUpdates: false, wakeRegionRadius: 120)
+            // Coarse updates stay on: they cost little, keep the app running in the background (so motion and
+            // wake events are handled at once), and need no GPS.
+            return PowerConfig(accuracy: .threeKilometers, distanceFilter: 1_000, standardUpdates: true,
+                               wakeRegionRadius: 120)
         case .idle:
             return PowerConfig(accuracy: .hundredMeters, distanceFilter: 40, standardUpdates: true, wakeRegionRadius: nil)
         case .active:
@@ -68,26 +77,29 @@ struct PowerPolicy: Sendable {
         }
     }
 
-    /// Feeds one filtered fix. Returns the new state when it changed.
-    mutating func observe(_ sample: GeoSample) -> PowerState? {
+    private static func isMovingHint(_ hint: MotionHint, _ confidence: Double) -> Bool {
+        [.walking, .running, .cycling, .automotive].contains(hint) && confidence >= 0.5
+    }
+
+    /// Feeds one filtered fix. `nearTransit` says the fix is near a rail station or bus stop. Returns the new
+    /// state when it changed.
+    mutating func observe(_ sample: GeoSample, nearTransit: Bool = false) -> PowerState? {
         let previous = state
-        let moving = sample.speed > 1.2
-            || ([.walking, .running, .cycling, .automotive].contains(sample.motion) && sample.motionConfidence >= 0.5)
-        if let a = anchor, let since = anchorSince {
+        let hinted = Self.isMovingHint(sample.motion, sample.motionConfidence)
+        let moving = (sample.speed > 1.2 && sample.motion != .stationary) || hinted
+        inVehicle = sample.motion == .automotive && sample.motionConfidence >= 0.5
+        if let a = anchor, anchorSince != nil {
             let d = Geo.distance(a, sample.point)
-            if d > max(wakeDistance, sample.horizontalAccuracy) || (moving && d > anchorRadius) {
-                reanchor(at: sample)
+            // A vague fix has to land well outside its own error before it counts as having moved.
+            let reach = max(wakeDistance, 1.5 * sample.horizontalAccuracy)
+            if d > reach || (moving && d > anchorRadius) {
+                reanchor(at: sample, nearTransit: nearTransit)
                 state = .active
             } else if !moving || d <= anchorRadius {
-                let still = sample.timestamp.timeIntervalSince(since)
-                if still >= sleepAfter {
-                    state = .sleeping
-                } else if still >= idleAfter {
-                    state = .idle
-                }
+                advance(to: sample.timestamp)
             }
         } else {
-            reanchor(at: sample)
+            reanchor(at: sample, nearTransit: nearTransit)
         }
 
         if state == .active || state == .precision {
@@ -102,16 +114,48 @@ struct PowerPolicy: Sendable {
         return state == previous ? nil : state
     }
 
+    /// The clock moved on without a fix (an idle phone's distance filter holds them back while still).
+    mutating func tick(now: Date) -> PowerState? {
+        let previous = state
+        guard anchorSince != nil, state == .idle || state == .active else { return nil }
+        advance(to: now)
+        return state == previous ? nil : state
+    }
+
+    /// CoreMotion changed its mind. Steady movement wakes a sleeping or idle engine at once.
+    mutating func motion(_ hint: MotionHint, confidence: Double, at date: Date) -> PowerState? {
+        inVehicle = hint == .automotive && confidence >= 0.5
+        guard (state == .sleeping || state == .idle), Self.isMovingHint(hint, confidence), confidence >= 0.7 else {
+            return nil
+        }
+        let previous = state
+        state = .active
+        anchorSince = date
+        return state == previous ? nil : state
+    }
+
     /// A wake event (left the region, visit ended, significant change, motion started).
     mutating func wake(at sample: GeoSample?) -> PowerState? {
         let previous = state
         state = .active
-        if let s = sample { reanchor(at: s) } else { anchorSince = nil; anchor = nil }
+        if let s = sample { reanchor(at: s, nearTransit: false) } else { anchorSince = nil; anchor = nil }
         return state == previous ? nil : state
     }
 
-    private mutating func reanchor(at sample: GeoSample) {
+    private mutating func advance(to now: Date) {
+        guard let since = anchorSince else { return }
+        let still = now.timeIntervalSince(since)
+        let sleepDelay = nearTransit ? sleepAfterNearTransit : sleepAfter
+        if still >= sleepDelay && !inVehicle {
+            state = .sleeping
+        } else if still >= idleAfter && state != .sleeping {
+            state = .idle
+        }
+    }
+
+    private mutating func reanchor(at sample: GeoSample, nearTransit: Bool) {
         anchor = sample.point
         anchorSince = sample.timestamp
+        self.nearTransit = nearTransit
     }
 }

@@ -89,8 +89,10 @@ struct RouteMemory: Sendable {
         return min(forward, backward)
     }
 
-    /// Records a correction. An existing entry for the same leg (either direction) takes the new mode and one
-    /// more hit; otherwise a new entry is added. Returns the new list and the entry that changed.
+    /// Records a correction. An existing entry for the same leg (either direction) and mode gets one more hit;
+    /// otherwise a new entry is added, and an entry for the same leg with another mode loses a hit (it goes
+    /// when it has none left), so a leg can be remembered both ways (a train line beside a road) and the
+    /// evidence decides between them. Returns the new list and the entry that changed.
     static func learn(_ entries: [RouteMemoryEntry], path raw: [GeoPoint], mode: TransportMode,
                       duration: TimeInterval, now: Date, label: String? = nil)
         -> (entries: [RouteMemoryEntry], entry: RouteMemoryEntry)? {
@@ -99,14 +101,13 @@ struct RouteMemory: Sendable {
         guard path.count >= 2, length >= 150, mode != .unknown else { return nil }
         var out = entries
         let speed = duration > 0 ? length / duration : 0
-        if let i = out.firstIndex(where: { e in
+        func sameLeg(_ e: RouteMemoryEntry) -> Bool {
             let ratio = e.distance > 0 ? length / e.distance : 0
             return ratio > 0.65 && ratio < 1.55 && pathDistance(e.path, path) <= sameLegDistance
-        }) {
+        }
+        if let i = out.firstIndex(where: { $0.mode == mode && sameLeg($0) }) {
             var e = out[i]
-            // A new mode resets the count: the person changed their mind about this leg.
-            e.hitCount = e.mode == mode ? e.hitCount + 1 : 1
-            e.mode = mode
+            e.hitCount += 1
             e.lastUsed = now
             e.typicalDuration = (e.typicalDuration + duration) / 2
             e.typicalSpeed = (e.typicalSpeed + speed) / 2
@@ -114,22 +115,29 @@ struct RouteMemory: Sendable {
             out[i] = e
             return (out, e)
         }
+        // The person changed their mind about this leg: the other mode counts for less.
+        for i in out.indices.reversed() where out[i].mode != mode && sameLeg(out[i]) {
+            out[i].hitCount -= 1
+            if out[i].hitCount <= 0 { out.remove(at: i) }
+        }
         let e = RouteMemoryEntry(id: UUID(), mode: mode, path: path, distance: length, typicalDuration: duration,
                                  typicalSpeed: speed, hitCount: 1, createdAt: now, lastUsed: now, label: label)
         out.append(e)
         return (out, e)
     }
 
-    /// Whether a frame moving at `speed` (m/s, a high percentile) can belong to `mode` at all.
-    static func plausible(_ mode: TransportMode, speed v: Double) -> Bool {
+    /// How much of the prior a frame moving at `speed` (m/s, a high percentile) gets for `mode`: none when the
+    /// speed rules the mode out, and a little less while stopped (a train at a station, but also a person on the
+    /// platform). Walking pace never gets a vehicle prior, so a remembered train leg never makes a walk a train.
+    static func eligibility(_ mode: TransportMode, speed v: Double) -> Double {
         switch mode {
-        case .walking: return v <= 2.7
-        case .running: return v >= 1.6 && v <= 6.8
-        case .cycling: return v >= 1.4 && v <= 14
-        case .driving, .bus: return v >= 2.5 && v <= 50
-        case .train, .subway: return v >= 3 && v <= 95
-        case .airplane: return v >= 35
-        case .skiing, .lift, .unknown: return false
+        case .walking: return v <= 2.7 ? 1 : 0
+        case .running: return v >= 1.6 && v <= 6.8 ? 1 : 0
+        case .cycling: return v >= 1.4 && v <= 14 ? 1 : 0
+        case .driving, .bus: return v < 0.6 ? 0.6 : v >= 2.5 && v <= 50 ? 1 : 0
+        case .train, .subway: return v < 0.6 ? 0.6 : v >= 3 && v <= 95 ? 1 : 0
+        case .airplane: return v >= 35 ? 1 : 0
+        case .skiing, .lift, .unknown: return 0
         }
     }
 
@@ -137,14 +145,16 @@ struct RouteMemory: Sendable {
     func prior(at point: GeoPoint, speed: Double, now: Date) -> [TransportMode: Double] {
         guard !indexed.isEmpty else { return [:] }
         var out: [TransportMode: Double] = [:]
-        for item in indexed where Self.plausible(item.entry.mode, speed: speed) {
+        for item in indexed {
+            let eligible = Self.eligibility(item.entry.mode, speed: speed)
+            guard eligible > 0 else { continue }
             let p = item.projection.project(point)
             guard p.x >= item.minX, p.x <= item.maxX, p.y >= item.minY, p.y <= item.maxY else { continue }
             guard Self.distance(p, to: item.xy) <= Self.corridor else { continue }
             let e = item.entry
             let age = max(0, now.timeIntervalSince(e.lastUsed))
             let fade = pow(0.5, age / Self.halfLife)
-            let weight = min(Self.maximumPrior, 0.9 * (1 + log(Double(max(1, e.hitCount))))) * fade
+            let weight = min(Self.maximumPrior, 0.9 * (1 + log(Double(max(1, e.hitCount))))) * fade * eligible
             out[e.mode] = max(out[e.mode] ?? 0, weight)
         }
         return out

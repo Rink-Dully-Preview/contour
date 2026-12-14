@@ -267,8 +267,16 @@ enum ModeDecoder {
                 let mid = samples[(start + end) / 2].point
                 let speed = gap ? Geo.distance(samples[start], samples[end]) / max(1, duration)
                     : track.features(start...end).p85Speed
-                for (mode, bonus) in prior(mid, speed) {
-                    score[mode, default: 0] += gap ? bonus * 0.5 : bonus
+                let priors = prior(mid, speed)
+                let original = score
+                for (mode, raw) in priors {
+                    // Strong but bounded: a fresh correction lifts its mode just past the best rival that was not
+                    // remembered too (so between two remembered modes the evidence still decides), and the lift
+                    // fades with age until the evidence wins again.
+                    let bonus = gap ? raw * 0.5 : raw
+                    let own = original[mode, default: 0]
+                    let rival = original.filter { priors[$0.key] == nil && $0.key != .unknown }.values.max() ?? 0
+                    score[mode] = max(own * (1 + bonus), rival * (0.6 + 0.6 * bonus)) + 0.05 * bonus
                 }
             }
             frames.append(Frame(start: start, end: end, duration: duration, scores: score,

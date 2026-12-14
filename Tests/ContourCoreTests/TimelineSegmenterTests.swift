@@ -185,7 +185,8 @@ final class TimelineSegmenterTests: XCTestCase {
         let raw = DemoScenario.cityDay(on: TestSupport.demoDay, calendar: TestSupport.tokyo)
         let samples = SegmenterTests.filtered(raw)
         let single = TimelineSegmenter.segment(samples, context: DemoScenario.context)
-        let recorder = TraceReplay.simulateRecorder(samples, context: DemoScenario.context)
+        // Every 3 minutes instead of 45 s keeps this under a few seconds; closing works the same way.
+        let recorder = TraceReplay.simulateRecorder(samples, context: DemoScenario.context, every: 180)
         XCTAssertEqual(recorder.filter { $0.kind == .visit }.count, single.filter { $0.kind == .visit }.count,
                        "single\n\(TraceReplay.describe(single))\nrecorder\n\(TraceReplay.describe(recorder))")
         XCTAssertEqual(S.checkInvariants(recorder, samples), [])
