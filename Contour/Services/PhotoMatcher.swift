@@ -35,6 +35,54 @@ final class PhotoMatcher {
         }
         return ids
     }
+
+    /// Capture dates of library photos by local identifier. Demo stand-ins and photos no longer in the library
+    /// are left out. One metadata fetch; no image is read.
+    func creationDates(for ids: [String]) -> [String: Date] {
+        let library = ids.filter { !$0.hasPrefix("demo:") }
+        guard Self.isAuthorized, !library.isEmpty else { return [:] }
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: library, options: nil)
+        var dates: [String: Date] = [:]
+        result.enumerateObjects { asset, _, _ in
+            if let date = asset.creationDate { dates[asset.localIdentifier] = date }
+        }
+        return dates
+    }
+
+    /// Identifiers sorted by capture date, newest first; undated ones sort by `fallback`, then keep their order.
+    func sortedNewestFirst(_ ids: [String], fallback: [String: Date] = [:]) -> [String] {
+        PlacePhotos.union([ids], dates: creationDates(for: ids), fallback: fallback)
+    }
+
+    /// Gathers the photos of every visit to a place into `place.photoIDs` (union by identifier, newest first)
+    /// and stamps `place.photosFetchedAt`. A visit is searched in the library only when it never was, or was
+    /// searched before it ended; the place list is re-sorted only when the union changed, so opening a place
+    /// again costs one in-memory comparison. Pass `searchLibrary: false` for demo data (its photos are drawn
+    /// stand-ins already on the visits). Returns whether anything changed; the caller saves.
+    @discardableResult
+    func gatherPhotos(for place: Place, searchLibrary: Bool) async -> Bool {
+        let visits = place.visits.filter(\.isVisit)
+        var searched = false
+        if searchLibrary && Self.isAuthorized {
+            for visit in visits where PlacePhotos.visitNeedsFetch(end: visit.endDate, fetchedAt: visit.photosFetchedAt) {
+                if Task.isCancelled { break }
+                visit.photoIDs = assetIDs(for: visit)
+                visit.photosFetchedAt = Date()
+                searched = true
+                await Task.yield() // keep scrolling smooth while a long history is searched the first time
+            }
+        }
+        let perVisit = visits.map(\.photoIDs)
+        let union = Set(perVisit.joined())
+        guard searched || place.photosFetchedAt == nil || union != Set(place.photoIDs) else { return false }
+        var fallback: [String: Date] = [:]
+        for visit in visits {
+            for id in visit.photoIDs where fallback[id] == nil { fallback[id] = visit.startDate }
+        }
+        place.photoIDs = PlacePhotos.union(perVisit, dates: creationDates(for: Array(union)), fallback: fallback)
+        place.photosFetchedAt = Date()
+        return true
+    }
 }
 
 enum PhotoLoader {
@@ -58,14 +106,20 @@ enum PhotoLoader {
 struct AssetImage: View {
     let id: String
     var targetSize = CGSize(width: 600, height: 600)
+    /// Show the whole photo (the full-screen viewer) instead of filling the frame (thumbnails).
+    var fit = false
     @State private var image: UIImage?
 
     var body: some View {
         ZStack {
             if id.hasPrefix("demo:") {
-                DemoPhoto(seed: id)
+                if fit {
+                    DemoPhoto(seed: id).aspectRatio(3 / 4, contentMode: .fit)
+                } else {
+                    DemoPhoto(seed: id)
+                }
             } else if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
             } else {
                 Rectangle().fill(Color.white.opacity(0.06))
             }
