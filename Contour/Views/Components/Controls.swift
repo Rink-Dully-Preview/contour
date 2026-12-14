@@ -126,3 +126,19 @@ enum Fmt {
     static func kcal(_ v: Double) -> String { "\(Int(v.rounded())) kcal" }
     static func minutes(_ seconds: Double) -> String { Format.duration(seconds) }
 }
+
+/// A short dashed rule, the legend for a route stretch estimated across a silence (drawn dashed on the map).
+struct DashedRule: View {
+    var color: Color = Theme.secondary
+
+    var body: some View {
+        GeometryReader { geo in
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: geo.size.height / 2))
+                p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height / 2))
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: geo.size.height, lineCap: .round, dash: [2, 4]))
+        }
+        .accessibilityHidden(true)
+    }
+}

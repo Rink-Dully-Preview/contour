@@ -23,12 +23,20 @@ struct ItemDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
+                if item.isTrip {
+                    // The same one-tap strip as the timeline row (issue #4); the full picker stays below.
+                    ModeStrip(ui: ui, item: item)
+                }
+                tripNotes
                 if item.isTrip && geometry.points.count > 2 {
                     ProfileChartView(ui: ui, geometry: geometry, mode: item.mode)
                 }
                 StatGrid(entries: statEntries)
                 if !item.photoIDs.isEmpty {
                     PhotoStrip(ids: item.photoIDs, ui: ui, ns: ns)
+                }
+                if item.isVisit, let place = item.place {
+                    placeButton(place)
                 }
                 actions
                 footer
@@ -77,7 +85,7 @@ struct ItemDetailView: View {
                 .buttonStyle(.plain)
                 Spacer()
                 if item.isUserEdited {
-                    Text("EDITED").font(Theme.num(9, .medium)).foregroundStyle(Theme.tertiary)
+                    Text("Edited").font(Theme.sans(11, .medium)).foregroundStyle(Theme.secondary)
                 }
             }
             HStack(alignment: .center, spacing: 10) {
@@ -92,6 +100,13 @@ struct ItemDetailView: View {
                     .lineLimit(2)
                     .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
             }
+            if let failure = namingFailure {
+                // Why this visit has no name yet (issue #3).
+                Text("Not named yet · \(failure)")
+                    .font(Theme.sans(12, .medium))
+                    .foregroundStyle(Theme.tertiary)
+                    .lineLimit(2)
+            }
             HStack(spacing: 8) {
                 Text("\(Theme.clock(item.startDate))–\(Theme.clock(item.endDate))")
                 Text("·")
@@ -104,7 +119,76 @@ struct ItemDetailView: View {
             .font(Theme.num(12))
             .monospacedDigit()
             .foregroundStyle(Theme.secondary)
+            .contentTransition(.numericText())
         }
+    }
+
+    private var namingFailure: String? {
+        guard item.isVisit, item.place == nil || item.place?.name.isEmpty == true,
+              let failure = item.namingFailure, !failure.isEmpty else { return nil }
+        return failure
+    }
+
+    /// The transit line (issue #9) and how much of the line is estimated across a silence (issue #5).
+    private var lineName: String? {
+        guard item.isTrip, item.mode.isTransit, let name = item.routeName, !name.isEmpty else { return nil }
+        return name
+    }
+
+    private var showsEstimate: Bool { item.isTrip && item.estimatedDistance > 50 }
+
+    @ViewBuilder private var tripNotes: some View {
+        if lineName != nil || showsEstimate {
+            VStack(alignment: .leading, spacing: 8) {
+                if let line = lineName {
+                    HStack(spacing: 10) {
+                        InstrumentLabel(text: "Line")
+                        Spacer(minLength: 8)
+                        Text(line)
+                            .font(Theme.sans(15, .semibold))
+                            .foregroundStyle(item.mode.color)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                if showsEstimate {
+                    HStack(spacing: 8) {
+                        DashedRule(color: Theme.secondary)
+                            .frame(width: 18, height: 2)
+                        Text("Includes \(Format.distance(item.estimatedDistance)) estimated across a gap")
+                            .font(Theme.num(12))
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    /// Opens the place screen (issue #8).
+    private func placeButton(_ place: Place) -> some View {
+        Button { ui.showPlace(place) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "mappin.and.ellipse")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Place details").font(Theme.sans(15, .semibold)).foregroundStyle(Theme.primary)
+                    Text(place.visitCount == 1 ? "1 visit" : "\(place.visitCount) visits")
+                        .font(Theme.num(12))
+                        .foregroundStyle(Theme.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .surfaceCard(cornerRadius: 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScale())
     }
 
     private var statEntries: [StatGrid.Entry] {
@@ -114,9 +198,9 @@ struct ItemDetailView: View {
             if item.mode == .skiing {
                 e.append(E(label: "Vertical", value: item.elevationLoss, format: Fmt.meters))
                 e.append(E(label: "Top speed", value: item.maxSpeed, format: Fmt.kmh))
-                e.append(E(label: "Distance", value: item.distance, format: Fmt.km))
+                e.append(E(label: "Distance", value: item.distance, format: distanceFormat))
             } else {
-                e.append(E(label: "Distance", value: item.distance, format: Fmt.km))
+                e.append(E(label: "Distance", value: item.distance, format: distanceFormat))
                 e.append(E(label: "Avg speed", value: item.averageSpeed, format: Fmt.kmh))
                 e.append(E(label: "Max speed", value: item.maxSpeed, format: Fmt.kmh))
             }
@@ -140,6 +224,12 @@ struct ItemDetailView: View {
         return e
     }
 
+    /// "≈" when part of the distance crosses a silence (issue #5).
+    private var distanceFormat: (Double) -> String {
+        if item.hasEstimatedSegments { return { meters in "≈ " + Fmt.km(meters) } }
+        return Fmt.km
+    }
+
     private var actions: some View {
         VStack(spacing: 0) {
             Hairline()
@@ -152,7 +242,8 @@ struct ItemDetailView: View {
                     Menu {
                         ForEach(TransportMode.editable) { mode in
                             Button {
-                                model.editor.setMode(item, mode)
+                                let change = model.editor.setMode(item, mode)
+                                withAnimation(Theme.spring) { ui.modeUndo = change }
                             } label: {
                                 Label(mode.title, systemImage: mode.symbol)
                             }
