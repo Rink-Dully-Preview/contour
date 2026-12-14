@@ -334,8 +334,12 @@ final class TransitNetwork: @unchecked Sendable {
                 let share = Double(found.count) / Double(along.count)
                 guard share >= 0.9, found.count >= 2 else { continue }
                 // One direction: no step back by more than GPS jitter.
-                let forward = found.last! >= found.first!
-                let backwards = zip(found, found.dropFirst()).contains { forward ? $1 < $0 - 40 : $1 > $0 + 40 }
+                let forward: Bool = found[found.count - 1] >= found[0]
+                var backwards = false
+                for k in 1..<found.count {
+                    let step: Double = forward ? found[k] - found[k - 1] : found[k - 1] - found[k]
+                    if step < -40 { backwards = true }
+                }
                 guard !backwards else { continue }
                 let offset = offsets[pi, default: 0] / Double(found.count)
                 if chosen == nil || share > chosen!.share || (share == chosen!.share && offset < chosen!.offset) {
@@ -345,8 +349,8 @@ final class TransitNetwork: @unchecked Sendable {
         }
         guard let c = chosen else { return nil }
         // Positions along the track for every fix, never stepping back; a glitch takes its predecessor's.
-        let found = c.along.compactMap { $0 }
-        let forward = found.last! >= found.first!
+        let found: [Double] = c.along.compactMap { $0 }
+        let forward: Bool = found[found.count - 1] >= found[0]
         var positions: [Double?] = Array(repeating: nil, count: points.count)
         var previous = found.first!
         for i in first...last {

@@ -129,8 +129,15 @@ final class TransitLineTests: XCTestCase {
             let tunnel = try XCTUnwrap(zip(runs, drawn).first { $0.0.isEstimated && $0.0.range.lowerBound > 0 }?.1)
             XCTAssertGreaterThan(tunnel.count, 4)
             // Drawn in the direction travelled, never doubling back.
-            let positions = all.dropFirst().dropLast().map { p in track.indices.min { Geo.distance(track[$0], p) < Geo.distance(track[$1], p) }! }
-            XCTAssertTrue(zip(positions, positions.dropFirst()).allSatisfy { reverse ? $1 <= $0 + 1 : $1 >= $0 - 1 })
+            let positions: [Int] = all.dropFirst().dropLast().map { (p: GeoPoint) -> Int in
+                var best = 0
+                for k in track.indices where Geo.distance(track[k], p) < Geo.distance(track[best], p) { best = k }
+                return best
+            }
+            for k in positions.indices.dropFirst() {
+                let step: Int = reverse ? positions[k - 1] - positions[k] : positions[k] - positions[k - 1]
+                XCTAssertGreaterThanOrEqual(step, -1, "reverse \(reverse) at \(k)")
+            }
         }
         // Fixes 200 m beside the track: not this line's route, so nothing is snapped.
         let road = line(9, "Road", offset: 200).paths[0]
