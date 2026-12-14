@@ -73,6 +73,8 @@ final class TimelineRecorder {
     private var lastStored: GeoSample?
     private var lastProcessed = Date.distantPast
     private var fogBuffer: [GeoSample] = []
+    /// Fixes stored since the last save; saved every 20 so a suspension or crash loses almost nothing.
+    private var unsaved = 0
 
     var classifierContext: @MainActor () -> ClassifierContext = { ClassifierContext() }
     var onItemsClosed: (@MainActor ([TimelineItem]) -> Void)?
@@ -88,6 +90,8 @@ final class TimelineRecorder {
         if shouldStore(s) {
             context.insert(LocationSample(s))
             lastStored = s
+            unsaved += 1
+            if unsaved >= 20 { flush() }
             fogBuffer.append(s)
             if fogBuffer.count >= 30 {
                 onExplored?(fogBuffer)
@@ -97,6 +101,34 @@ final class TimelineRecorder {
         if s.timestamp.timeIntervalSince(lastProcessed) >= 45 {
             processTail()
         }
+    }
+
+    /// Writes stored fixes to disk now (going to the background, a wake from a significant change).
+    func flush() {
+        unsaved = 0
+        do { try context.save() } catch { log.error("save failed: \(error.localizedDescription, privacy: .public)") }
+    }
+
+    /// A `CLVisit` tells when the person arrived and left even while the GPS slept. Those moments become fixes
+    /// at the visit's place (unless real fixes already cover them), so the stay gets its true boundaries.
+    func ingest(visit: CLVisit) {
+        let accuracy = max(20, visit.horizontalAccuracy)
+        guard accuracy <= 250, CLLocationCoordinate2DIsValid(visit.coordinate) else { return processTail() }
+        let tailStart = context.lastClosedItem()?.endDate ?? .distantPast
+        for date in [visit.arrivalDate, visit.departureDate]
+        where date != .distantPast && date != .distantFuture && date > tailStart
+            && abs(date.timeIntervalSinceNow) < 86_400 {
+            guard context.samples(from: date.addingTimeInterval(-120), to: date.addingTimeInterval(120)).isEmpty
+            else { continue }
+            let altitude = context.samples(from: date.addingTimeInterval(-3_600), to: date).last?.altitude ?? 0
+            let fix = GeoSample(timestamp: date, latitude: visit.coordinate.latitude,
+                                longitude: visit.coordinate.longitude, altitude: altitude,
+                                horizontalAccuracy: accuracy, verticalAccuracy: -1, speed: 0, course: -1,
+                                motion: .stationary, motionConfidence: 0.6)
+            context.insert(LocationSample(fix))
+        }
+        flush()
+        processTail()
     }
 
     private func shouldStore(_ s: GeoSample) -> Bool {
@@ -111,18 +143,44 @@ final class TimelineRecorder {
     /// Re-segments everything after the last closed item.
     func processTail() {
         lastProcessed = Date()
-        try? context.save()
-        guard let tailStart = context.lastClosedItem()?.endDate ?? context.earliestSample()?.timestamp else { return }
-        let samples = context.samples(from: tailStart, to: .distantFuture)
+        flush()
+        let anchorItem = context.lastClosedItem()
+        guard let tailStart = anchorItem?.endDate ?? context.earliestSample()?.timestamp else { return }
+        // Fixes a closed item owns are never segmented again.
+        let samples = context.samples(from: tailStart, to: .distantFuture).filter { $0.item?.isClosed != true }
         guard let newest = samples.last else { return }
         let existing = context.items(from: tailStart, to: .distantFuture)
         // Hand-edited items in the tail are kept; only fixes after them are re-segmented.
         let editedEnd = existing.filter(\.isUserEdited).map(\.endDate).max()
         let start = max(tailStart, editedEnd ?? tailStart)
-        let free = samples.filter { $0.timestamp >= start }
+        var free = samples.filter { $0.timestamp >= start }
         guard !free.isEmpty else { return }
-        let drafts = TimelineSegmenter.segment(free.map(\.geoSample), context: classifierContext())
-        guard !drafts.isEmpty else { return }
+        let classifier = classifierContext()
+        let segmented = TimelineSegmenter.segment(free.map(\.geoSample), context: classifier)
+        // A stay that simply goes on extends the closed visit before it instead of starting a new row, and a
+        // silence across the seam is judged as if both sides were one stretch (`RecorderTail`).
+        var drafts = segmented
+        if let anchorItem, editedEnd == nil {
+            let anchor = RecorderTail.Anchor(kind: anchorItem.kind, center: anchorItem.center,
+                                             radius: anchorItem.radius, end: anchorItem.endDate,
+                                             tail: Array(anchorItem.sortedSamples.suffix(32).map(\.geoSample)))
+            let plan = RecorderTail.plan(segmented, after: anchor, context: classifier)
+            drafts = plan.drafts
+            if let end = plan.anchorEnd {
+                let taken = Set(plan.anchorSamples.map(\.timestamp))
+                let moving = free.filter { taken.contains($0.timestamp) }
+                if !moving.isEmpty { anchorItem.samples.append(contentsOf: moving) }
+                free.removeAll { taken.contains($0.timestamp) }
+                anchorItem.endDate = end
+                anchorItem.stats = ItemStats.compute(samples: anchorItem.sortedSamples.map(\.geoSample),
+                                                     start: anchorItem.startDate, end: end)
+            }
+        }
+        guard !drafts.isEmpty else {
+            flush()
+            publishLive(current: anchorItem, newest: newest.geoSample)
+            return
+        }
 
         var reusable = existing.filter { !$0.isClosed && !$0.isUserEdited && $0.endDate > start }
             .sorted { $0.startDate < $1.startDate }

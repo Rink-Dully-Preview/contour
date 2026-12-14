@@ -228,6 +228,24 @@ final class TransitNetwork: @unchecked Sendable {
                             kind: line.kind, confidence: confidence, from: best.from?.name, to: best.to?.name)
     }
 
+    /// The line a silent leg (no fixes between its ends) rode: the one line with stations near both ends.
+    /// Nil when none or several different lines do.
+    func match(silentFrom a: GeoPoint, to b: GeoPoint, within: Double = 350) -> TransitMatch? {
+        guard Geo.distance(a, b) >= 500 else { return nil }
+        let na = linesNear(a, within: within, rail: true), nb = linesNear(b, within: within, rail: true)
+        let candidates = Set(na.keys).intersection(nb.keys).compactMap { line -> (Int, TransitStation, TransitStation)? in
+            guard let from = station(on: line, near: a, within: within),
+                  let to = station(on: line, near: b, within: within), from != to else { return nil }
+            return (line, from, to)
+        }
+        guard let first = candidates.first,
+              candidates.allSatisfy({ lines[$0.0].name == lines[first.0].name }) else { return nil }
+        let best = candidates.min { (na[$0.0]!.distance + nb[$0.0]!.distance) < (na[$1.0]!.distance + nb[$1.0]!.distance) }!
+        let line = lines[best.0]
+        return TransitMatch(lineID: line.id, name: line.name, kind: line.kind, confidence: 0.65,
+                            from: best.1.name, to: best.2.name)
+    }
+
     /// The stretch of `line` between the points nearest to `a` and `b`, to draw a silent leg along the track.
     func path(on lineID: Int, from a: GeoPoint, to b: GeoPoint, within: Double = 400) -> [GeoPoint]? {
         guard let line = lines.first(where: { $0.id == lineID }) else { return nil }

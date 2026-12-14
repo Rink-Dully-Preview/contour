@@ -189,7 +189,7 @@ struct SettingsView: View {
     private var timeline: some View {
         Section {
             Button("Rebuild this day") {
-                model.editor.rebuild(day: ui.day, context: model.stations.classifierContext())
+                model.editor.rebuild(day: ui.day, context: model.classifierContext())
                 message = "Rebuilt \(ui.day.formatted(.dateTime.month(.abbreviated).day())). Edited items were kept."
             }
             .disabled(model.isDemo)

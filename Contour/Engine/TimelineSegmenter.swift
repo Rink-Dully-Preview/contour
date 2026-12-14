@@ -104,7 +104,34 @@ enum TimelineSegmenter {
         // Stitching can shrink a trip to nothing; fold again so no 0 s / 0 m trip survives.
         let refolded = mergeAdjacentVisits(foldGhostTrips(out, config), config)
         if refolded.count != out.count { out = stitch(refolded, config: config) }
-        return out
+        return nameLines(out, context: context)
+    }
+
+    /// The line each transit trip rode (issue #9), from the bundled network: shown only above a confidence
+    /// threshold, so a wrong name is never shown. A confident match also settles train against subway.
+    static func nameLines(_ drafts: [SegmentDraft], context: ClassifierContext, threshold: Double = 0.6) -> [SegmentDraft] {
+        guard let network = context.transit, !network.isEmpty else { return drafts }
+        return drafts.map { d in
+            guard d.kind == .trip, d.mode.isTransit else { return d }
+            var points = d.samples.map(\.point)
+            if let l = d.leadIn { points.insert(l, at: 0) }
+            if let o = d.leadOut { points.append(o) }
+            let found = d.samples.isEmpty
+                ? d.leadIn.flatMap { a in d.leadOut.flatMap { b in network.match(silentFrom: a, to: b) } }
+                : network.match(points: points, mode: d.mode)
+            guard let match = found, match.confidence >= threshold else { return d }
+            var named = d
+            named.routeName = match.name
+            named.routeConfidence = match.confidence
+            if match.confidence >= 0.75, d.mode != .bus, match.kind.mode != .bus { named.mode = match.kind.mode }
+            if d.samples.isEmpty, let a = d.leadIn, let b = d.leadOut,
+               let track = network.path(on: match.lineID, from: a, to: b) {
+                // A silent leg follows the track instead of a straight line: its length is the ride's.
+                named.stats.distance = Geo.pathLength(track)
+                named.estimatedDistance = named.stats.distance
+            }
+            return named
+        }
     }
 
     // MARK: Stays

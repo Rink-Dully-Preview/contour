@@ -100,10 +100,14 @@ struct ClassifierContext {
         return c
     }
 
-    /// Station distance from the explicit index, else from the bundled network's stations.
+    /// Metres to the nearest station known from either source (MapKit's, or the bundled network's).
     func stationMeters(_ p: GeoPoint) -> Double? {
-        if let d = stationDistance?(p) { return d }
-        return transit?.stationDistance(p)
+        switch (stationDistance?(p), transit?.stationDistance(p)) {
+        case let (a?, b?): return min(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        default: return nil
+        }
     }
 
     func nearStation(_ p: GeoPoint, within meters: Double = 350) -> Bool {

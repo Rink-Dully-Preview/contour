@@ -169,6 +169,51 @@ struct TimelineEditor {
         save()
     }
 
+    /// Folds stored ghost trips (under 30 s or 25 m, left by older builds) into the visit before them, and
+    /// joins visits in a row at the same place. Hand-edited items are left alone. Returns how many items went.
+    @discardableResult
+    func repairGhosts(from start: Date, to end: Date) -> Int {
+        var items = context.items(from: start, to: end)
+        var removed = 0
+        var i = 1
+        while i < items.count {
+            let item = items[i], previous = items[i - 1]
+            let ghost = item.isTrip && !item.isUserEdited && previous.isVisit
+                && (item.duration < 30 || item.distance < 25)
+            let samePlace = item.isVisit && previous.isVisit && !item.isUserEdited
+                && ((item.place != nil && item.place?.id == previous.place?.id)
+                    || Geo.distance(item.center, previous.center) <= 120)
+            if ghost || samePlace {
+                absorb(item, into: previous)
+                items.remove(at: i)
+                removed += 1
+            } else {
+                i += 1
+            }
+        }
+        if removed > 0 { save() }
+        return removed
+    }
+
+    /// `keep` takes over `other`'s time, fixes and photos without being marked as edited (an automatic repair).
+    private func absorb(_ other: TimelineItem, into keep: TimelineItem) {
+        keep.endDate = max(keep.endDate, other.endDate)
+        let moving = other.samples
+        if !moving.isEmpty { keep.samples.append(contentsOf: moving) }
+        var seen = Set<String>()
+        keep.photoIDs = (keep.photoIDs + other.photoIDs).filter { seen.insert($0).inserted }
+        if other.isVisit, let place = other.place {
+            if keep.place == nil {
+                keep.place = place // the place keeps its one visit
+            } else {
+                place.visitCount = max(0, place.visitCount - 1)
+            }
+        }
+        context.delete(other)
+        keep.stats = ItemStats.compute(samples: keep.sortedSamples.map(\.geoSample), start: keep.startDate,
+                                       end: keep.endDate)
+    }
+
     private func leadIn(for item: TimelineItem) -> GeoPoint? {
         guard let previous = context.neighbours(of: item).previous else { return nil }
         return previous.isVisit ? previous.center : previous.sortedSamples.last?.point ?? previous.leadOut
