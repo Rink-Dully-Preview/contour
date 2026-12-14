@@ -156,45 +156,62 @@ struct InsightDistanceChart: View {
     let firstDay: Date
     let annual: Bool
 
+    // Split into small typed pieces: as one expression the body was too much for the type checker.
+    private var color: Color { mode?.color ?? Theme.accent }
+    private var length: Int { max(dayCount, 2) }
+    private var ticks: [Double] { Set([1, length / 2, length]).sorted().map { Double($0) } }
+    private var yMax: Double {
+        let distance: Double = days.map(\.distance).max() ?? 0
+        let average: Double = days.map(\.average).max() ?? 0
+        return max(1, distance / 1_000, average / 1_000) * 1.08
+    }
+
     var body: some View {
-        let color = mode?.color ?? Theme.accent
-        let length = max(dayCount, 2)
-        let ticks = Set([1, length / 2, length]).sorted().map { Double($0) }
         InsightCard("Daily distance") {
-            HStack(spacing: 12) {
-                legend(color.opacity(0.50), "Distance")
-                legend(color, "7-day average")
-            }
-            .font(Theme.num(11))
-            .foregroundStyle(Theme.secondary)
-            Chart {
-                ForEach(days) { day in
-                    BarMark(x: .value("Day", Double(day.position)), y: .value("Distance (km)", day.distance / 1_000))
-                        .foregroundStyle(color.opacity(0.50))
-                    LineMark(x: .value("Day", Double(day.position)), y: .value("7-day average (km)", day.average / 1_000))
-                        .foregroundStyle(color)
-                        .lineStyle(StrokeStyle(lineWidth: 1.7))
+            legendRow
+            chart
+        }
+    }
+
+    private var legendRow: some View {
+        HStack(spacing: 12) {
+            legend(color.opacity(0.50), "Distance")
+            legend(color, "7-day average")
+        }
+        .font(Theme.num(11))
+        .foregroundStyle(Theme.secondary)
+    }
+
+    private var chart: some View {
+        let upper: Double = Double(length) + 0.5
+        return Chart(days) { (day: InsightChartDay) in
+            BarMark(x: .value("Day", Double(day.position)), y: .value("Distance (km)", day.distance / 1_000))
+                .foregroundStyle(color.opacity(0.50))
+            LineMark(x: .value("Day", Double(day.position)), y: .value("7-day average (km)", day.average / 1_000))
+                .foregroundStyle(color)
+                .lineStyle(StrokeStyle(lineWidth: 1.7))
+        }
+        .chartXScale(domain: 0.5...upper)
+        .chartYScale(domain: 0...yMax)
+        .chartXAxis { xAxis }
+        .chartYAxis { yAxis }
+        .frame(height: 124)
+    }
+
+    private var xAxis: some AxisContent {
+        AxisMarks(values: ticks) { (tick: AxisValue) in
+            AxisValueLabel {
+                if let offset = tick.as(Double.self) {
+                    Text(tickLabel(Int(offset))).font(Theme.num(10)).foregroundStyle(Theme.secondary)
                 }
             }
-            .chartXScale(domain: 0.5...(Double(length) + 0.5))
-            .chartYScale(domain: 0...max(1, (days.map(\.distance).max() ?? 0) / 1_000,
-                                         (days.map(\.average).max() ?? 0) / 1_000) * 1.08)
-            .chartXAxis {
-                AxisMarks(values: ticks) { tick in
-                    AxisValueLabel {
-                        if let offset = tick.as(Double.self) {
-                            Text(tickLabel(Int(offset))).font(Theme.num(10)).foregroundStyle(Theme.secondary)
-                        }
-                    }
-                }
-            }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                    AxisValueLabel().font(Theme.num(10)).foregroundStyle(Theme.secondary)
-                }
-            }
-            .frame(height: 124)
+        }
+    }
+
+    private var yAxis: some AxisContent {
+        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
+            AxisValueLabel().font(Theme.num(10)).foregroundStyle(Theme.secondary)
         }
     }
 
@@ -324,30 +341,38 @@ struct InsightProfile: View {
                 Label("Ends", systemImage: "circle.fill").foregroundStyle(Color(hex: 0xFFAD82))
             }
             .font(Theme.sans(11))
-            Chart(summary.hours) { bin in
-                BarMark(x: .value("Hour", bin.hour), y: .value("Days", bin.starts))
-                    .position(by: .value("Activity", "Starts"))
-                    .foregroundStyle(Theme.accent)
-                BarMark(x: .value("Hour", bin.hour), y: .value("Days", bin.ends))
-                    .position(by: .value("Activity", "Ends"))
-                    .foregroundStyle(Color(hex: 0xFFAD82))
-            }
-            .chartXAxis {
-                AxisMarks(values: [0, 6, 12, 18, 23]) { value in
-                    AxisValueLabel {
-                        if let hour = value.as(Int.self) {
-                            Text(String(format: "%02d", hour)).font(Theme.num(10)).foregroundStyle(Theme.secondary)
-                        }
-                    }
+            hoursChart
+        }
+    }
+
+    private var hoursChart: some View {
+        Chart(summary.hours) { (bin: HourActivity) in
+            BarMark(x: .value("Hour", bin.hour), y: .value("Days", bin.starts))
+                .position(by: .value("Activity", "Starts"))
+                .foregroundStyle(Theme.accent)
+            BarMark(x: .value("Hour", bin.hour), y: .value("Days", bin.ends))
+                .position(by: .value("Activity", "Ends"))
+                .foregroundStyle(Color(hex: 0xFFAD82))
+        }
+        .chartXAxis { hourAxis }
+        .chartYAxis { countAxis }
+        .frame(height: 84)
+    }
+
+    private var hourAxis: some AxisContent {
+        AxisMarks(values: [0, 6, 12, 18, 23]) { (value: AxisValue) in
+            AxisValueLabel {
+                if let hour = value.as(Int.self) {
+                    Text(String(format: "%02d", hour)).font(Theme.num(10)).foregroundStyle(Theme.secondary)
                 }
             }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                    AxisValueLabel().font(Theme.num(10)).foregroundStyle(Theme.secondary)
-                }
-            }
-            .frame(height: 84)
+        }
+    }
+
+    private var countAxis: some AxisContent {
+        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
+            AxisValueLabel().font(Theme.num(10)).foregroundStyle(Theme.secondary)
         }
     }
 }
