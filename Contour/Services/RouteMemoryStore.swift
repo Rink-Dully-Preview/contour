@@ -33,8 +33,12 @@ final class RouteMemoryStore {
         if item.samples.isEmpty, let out = item.leadOut { path.append(out) }
         let stored = all()
         let entries = stored.map(\.entry)
+        // "Seijo → Shinjuku": the places at either end, when they have names.
+        let (before, after) = context.neighbours(of: item)
+        let ends = [before, after].map { $0?.isVisit == true ? $0?.place?.name : nil }
+        let named = ends.compactMap { $0 }.count == 2 ? "\(ends[0]!) → \(ends[1]!)" : nil
         guard let result = RouteMemory.learn(entries, path: path, mode: mode, duration: item.duration, now: Date(),
-                                             label: label) else { return nil }
+                                             label: label ?? named) else { return nil }
         let previous = entries.first { $0.id == result.entry.id }
         if let row = stored.first(where: { $0.id == result.entry.id }) {
             row.update(from: result.entry)

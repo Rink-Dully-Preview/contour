@@ -28,6 +28,8 @@ struct SettingsView: View {
                 importing
                 export
                 timeline
+                LearnedRoutesSection()
+                DebugSection(ui: ui)
                 demo
                 about
             }
