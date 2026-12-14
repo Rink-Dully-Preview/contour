@@ -16,6 +16,9 @@ struct ExploreView: View {
         let localities: [UInt64: String]
         let timeline: ExploreTimeline
         let home: GeoPoint?
+        /// When it was worked out: while recording, saves come every few seconds, and the whole history is not
+        /// read again for each of them.
+        var builtAt = Date()
     }
 
     struct Selection: Equatable {
@@ -137,47 +140,70 @@ struct ExploreView: View {
         let areas = fog.areaEstimates
         let regions = fog.regions
         let now = Date()
-        let existing = timelineCache.flatMap { cache in
-            cache.store == request.store && cache.revision == request.revision && cache.calendar == calendar
-                && cache.localities == localities ? cache : nil
+        let existing: TimelineCache? = timelineCache.flatMap { (cache: TimelineCache) -> TimelineCache? in
+            usable(cache, for: request, calendar: calendar, localities: localities, now: now) ? cache : nil
         }
+        // First what the fog store alone knows (area, cells, districts), with the last trip summary while a new
+        // one is worked out: the headline never waits on the whole history, and a save mid-way cannot keep it at 0.
+        let previous: TimelineCache? = existing ?? timelineCache.flatMap { $0.store == request.store ? $0 : nil }
+        let previousTimeline: ExploreTimeline = previous?.timeline ?? ExploreTimeline()
+        let previousHome: GeoPoint? = previous?.home
+        let quick: ExploreReport = await Task.detached(priority: .userInitiated) {
+            ExploreStats.report(cells: cells, firstSeen: dates, localities: localities, estimates: areas,
+                                regions: regions, timeline: previousTimeline, home: previousHome, now: now,
+                                calendar: calendar)
+        }.value
+        guard !Task.isCancelled else { return }
+        if existing != nil {
+            publish(quick, day: request.day)
+            return
+        }
+        withAnimation(Theme.snap) { self.report = quick }
+
         let work = Task.detached(priority: .userInitiated) { () -> (ExploreReport, TimelineCache)? in
-            let snapshot: TimelineCache
-            if let existing {
-                snapshot = existing
-            } else {
-                let background = ModelContext(container)
-                guard let items = try? background.fetch(FetchDescriptor<TimelineItem>()) else { return nil }
-                let tracks = items.lazy.map { item in
-                    let samples = item.isVisit || item.mode == .airplane ? [] : item.sortedSamples.map(\.geoSample)
-                    let endpoints = [item.leadIn, item.leadOut].compactMap { $0 }
-                    return ExploreTrack(start: item.startDate, end: item.endDate, isVisit: item.isVisit,
-                                        mode: item.mode, distance: item.distance,
-                                        anchors: item.isVisit || endpoints.isEmpty ? [item.center] : endpoints, samples: samples)
-                }
-                let timeline = ExploreStats.timeline(tracks, localities: localities, calendar: calendar)
-                guard !Task.isCancelled else { return nil }
-                let homeNames = ["home", "自宅", "家"]
-                let home = background.allPlaces().first { homeNames.contains($0.name.lowercased()) }?.center
-                snapshot = TimelineCache(store: request.store, revision: request.revision, calendar: calendar,
-                                         localities: localities, timeline: timeline, home: home)
+            let background = ModelContext(container)
+            guard let items = try? background.fetch(FetchDescriptor<TimelineItem>()) else { return nil }
+            let tracks = items.lazy.map { item in
+                let samples = item.isVisit || item.mode == .airplane ? [] : item.sortedSamples.map(\.geoSample)
+                let endpoints = [item.leadIn, item.leadOut].compactMap { $0 }
+                return ExploreTrack(start: item.startDate, end: item.endDate, isVisit: item.isVisit,
+                                    mode: item.mode, distance: item.distance,
+                                    anchors: item.isVisit || endpoints.isEmpty ? [item.center] : endpoints, samples: samples)
             }
+            let timeline = ExploreStats.timeline(tracks, localities: localities, calendar: calendar)
+            guard !Task.isCancelled else { return nil }
+            let homeNames = ["home", "自宅", "家"]
+            let home = background.allPlaces().first { homeNames.contains($0.name.lowercased()) }?.center
+            let snapshot = TimelineCache(store: request.store, revision: request.revision, calendar: calendar,
+                                         localities: localities, timeline: timeline, home: home)
             let report = ExploreStats.report(cells: cells, firstSeen: dates, localities: localities,
-                                             estimates: areas, regions: regions, timeline: snapshot.timeline,
-                                             home: snapshot.home, now: now, calendar: calendar)
+                                             estimates: areas, regions: regions, timeline: timeline,
+                                             home: home, now: now, calendar: calendar)
             return (report, snapshot)
         }
         let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         guard let (report, snapshot) = result, !Task.isCancelled else { return }
-        if existing == nil {
-            timelineCache = snapshot
-            fog.setHeatmap(snapshot.timeline.heatmap)
-        }
+        timelineCache = snapshot
+        fog.setHeatmap(snapshot.timeline.heatmap)
+        publish(report, day: request.day)
+    }
+
+    /// Whether a trip summary still holds: same store, calendar and districts, and either nothing was saved since
+    /// or it is under two minutes old.
+    private func usable(_ cache: TimelineCache, for request: Request, calendar: Calendar,
+                        localities: [UInt64: String], now: Date) -> Bool {
+        guard cache.store == request.store, cache.calendar == calendar, cache.localities == localities else { return false }
+        let recent: Bool = now.timeIntervalSince(cache.builtAt) < 120
+        return cache.revision == request.revision || recent
+    }
+
+    /// Shows a complete report: its numbers, the day's fact and any milestone reached since last time.
+    private func publish(_ report: ExploreReport, day: Date) {
         withAnimation(Theme.snap) {
             self.report = report
-            if factDay != request.day || openedFact == nil {
+            if factDay != day || openedFact == nil {
                 openedFact = report.fact
-                factDay = request.day
+                factDay = day
             }
         }
         celebrate(report.badges)
