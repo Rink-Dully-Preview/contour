@@ -23,37 +23,38 @@ final class RouteMemoryStore {
         return m
     }
 
-    /// Remembers the mode the person picked for a trip. Returns the entry as it was before (nil when new) and
-    /// the id of the entry that now holds it, so the change can be undone.
+    /// Remembers the mode the person picked for a trip (the same leg with another mode counts one hit less).
+    /// Returns the remembered routes as they were before, so the change can be undone.
     @discardableResult
-    func learn(from item: TimelineItem, mode: TransportMode, label: String? = nil)
-        -> (previous: RouteMemoryEntry?, id: UUID)? {
+    func learn(from item: TimelineItem, mode: TransportMode, label: String? = nil) -> [RouteMemoryEntry]? {
         var path = item.sortedSamples.map(\.point)
         if let lead = item.leadIn { path.insert(lead, at: 0) }
-        if item.samples.isEmpty, let out = item.leadOut { path.append(out) }
-        let stored = all()
-        let entries = stored.map(\.entry)
+        if let out = item.leadOut { path.append(out) }
+        let before = all().map(\.entry)
         // "Seijo → Shinjuku": the places at either end, when they have names.
-        let (before, after) = context.neighbours(of: item)
-        let ends = [before, after].map { $0?.isVisit == true ? $0?.place?.name : nil }
+        let (previous, next) = context.neighbours(of: item)
+        let ends = [previous, next].map { $0?.isVisit == true ? $0?.place?.name : nil }
         let named = ends.compactMap { $0 }.count == 2 ? "\(ends[0]!) → \(ends[1]!)" : nil
-        guard let result = RouteMemory.learn(entries, path: path, mode: mode, duration: item.duration, now: Date(),
+        guard let result = RouteMemory.learn(before, path: path, mode: mode, duration: item.duration, now: Date(),
                                              label: label ?? named) else { return nil }
-        let previous = entries.first { $0.id == result.entry.id }
-        if let row = stored.first(where: { $0.id == result.entry.id }) {
-            row.update(from: result.entry)
-        } else {
-            context.insert(LearnedRoute(entry: result.entry))
-        }
-        snapshot = nil
-        try? context.save()
-        return (previous, result.entry.id)
+        sync(to: result.entries)
+        return before
     }
 
-    /// Puts an entry back as it was (or removes it when it was new).
-    func restore(id: UUID, to previous: RouteMemoryEntry?) {
-        guard let row = all().first(where: { $0.id == id }) else { return }
-        if let previous { row.update(from: previous) } else { context.delete(row) }
+    /// Puts the remembered routes back as they were.
+    func restore(_ entries: [RouteMemoryEntry]) {
+        sync(to: entries)
+    }
+
+    private func sync(to entries: [RouteMemoryEntry]) {
+        let stored = all()
+        var wanted: [UUID: RouteMemoryEntry] = [:]
+        for e in entries { wanted[e.id] = e }
+        for row in stored {
+            if let e = wanted[row.id] { row.update(from: e) } else { context.delete(row) }
+        }
+        let have = Set(stored.map(\.id))
+        for e in entries where !have.contains(e.id) { context.insert(LearnedRoute(entry: e)) }
         snapshot = nil
         try? context.save()
     }

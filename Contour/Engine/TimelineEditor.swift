@@ -11,9 +11,8 @@ struct ModeChange: Equatable, Identifiable {
     let previousRouteName: String?
     let wasUserEdited: Bool
     let wasClosed: Bool
-    /// The learned route this change taught, and that route as it was before (nil when it was new).
-    let routeID: UUID?
-    let previousRoute: RouteMemoryEntry?
+    /// The remembered routes as they were before this change taught them (nil when it taught nothing).
+    let previousRoutes: [RouteMemoryEntry]?
 }
 
 /// Hand edits to the timeline: rename, fix mode, merge, split, delete, rebuild a day.
@@ -40,7 +39,7 @@ struct TimelineEditor {
         save()
         return ModeChange(itemID: item.id, from: before.mode, to: mode, previousDetail: before.detail,
                           previousRouteName: before.line, wasUserEdited: before.edited, wasClosed: before.closed,
-                          routeID: learned?.id, previousRoute: learned?.previous)
+                          previousRoutes: learned)
     }
 
     /// Reverts a mode change, including what it taught the route memory.
@@ -51,7 +50,7 @@ struct TimelineEditor {
         item.routeName = change.previousRouteName
         item.isUserEdited = change.wasUserEdited
         item.isClosed = change.wasClosed
-        if let id = change.routeID { routes?.restore(id: id, to: change.previousRoute) }
+        if let previous = change.previousRoutes { routes?.restore(previous) }
         save()
     }
 
