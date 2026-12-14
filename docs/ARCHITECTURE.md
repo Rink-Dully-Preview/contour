@@ -23,10 +23,12 @@ CLLocationManager ──► LocationEngine ──► AppModel.handle ──► K
 | precision | best for navigation, 5 m filter | moving faster than 9 m/s for 20 s (trains, cars, ski runs) |
 | active | best, 8 m filter | moving |
 | idle | 100 m accuracy, 40 m filter | within 40 m for 2 minutes |
-| sleeping | standard updates off | within 40 m for 6 minutes; woken by a CLVisit departure, a significant change or leaving a 120 m region |
+| sleeping | 3 km accuracy, 1 km filter (kept on as a keep-alive) | within 40 m for 6 minutes (15 near a station, never in a vehicle); woken by moving 60 m (1.5× a vague fix's accuracy), a CLVisit departure, a significant change, leaving a 120 m region or CoreMotion reporting movement |
 
-`allowsBackgroundLocationUpdates = true` and `pausesLocationUpdatesAutomatically = false`; iOS relaunches the app in
-the background for visit, significant-change and region events, and `AppDelegate` resumes tracking.
+`allowsBackgroundLocationUpdates = true`, `pausesLocationUpdatesAutomatically = false` and a
+`CLBackgroundActivitySession`; a 60 s tick re-evaluates the state, and a paused manager is resumed at once. iOS
+relaunches the app in the background for visit, significant-change and region events, and `AppDelegate` resumes
+tracking. `CLVisit` arrivals and departures are also written into the tail as fixes, so a stay survives a silence.
 
 ## Kalman filter (`KalmanFilter2D`)
 
@@ -37,10 +39,25 @@ Fixes more than 20 s apart restart it, because extrapolating a stale velocity is
 
 ## Visits and trips (`TimelineSegmenter`)
 
-Stays are found with a running centroid (75 m plus half the fix accuracy; 250 m across silent gaps), trimmed to their
-first and last slow fix, and kept when they hold at least 4 minutes with 3 minutes standing still. Close stays merge.
-Between stays, the decoder labels the whole trip. A long, corroborated silence at a stay boundary can be a separate
-subway or flight leg with endpoints and no fixes.
+Stays are found with a running centroid and hysteresis: a fix joins within 75 m plus half its accuracy, and a stay
+ends only after two fixes 40 m beyond that for 45 s. Stays are trimmed to their first and last slow fix and kept when
+they hold at least 4 minutes with 3 minutes standing still. A quiet stretch of 15 minutes or more that moved at most
+0.5 m/s is a stay too, so a night indoors stays one visit. Then the clean-up passes: drift between two stays of the
+same place without movement evidence merges them (up to 250 m), trips under 25 m or 30 s fold into their neighbours,
+and adjacent visits to the same place merge.
+
+A trip never starts before the last fix of the stay it leaves nor ends after the first fix of the next: when fixes
+are missing at a boundary, the departure or arrival is estimated (typical speed for the distance) and drawn dashed.
+A long silence between stays becomes a silent leg (subway, train or flight when corroborated, otherwise an estimated
+connector), never a walk. `TimelineRecorder` re-segments only the open tail; `RecorderTail.plan` extends the last
+closed visit when the tail starts at the same place, so a stay split by the 10-minute close is joined again, and
+`TimelineEditor.repairGhosts` folds old ghost trips on launch.
+
+## Debug replay (`RawTrace`, `TraceReplay`)
+
+Settings → Debug exports the raw fixes of a day or a week as JSON (with what the app showed for them) and replays a
+day or a trace file the way the live recorder runs, listing ghost trips, split visits, long slow trips and gaps.
+`swift test --filter TraceReplayTests` replays every trace in `Tests/Traces/` (git-ignored) or `CONTOUR_TRACES`.
 
 ## Transport classifier (`ActivityClassifier`, `ModeDecoder`)
 
@@ -53,6 +70,25 @@ A duration-constrained Viterbi pass selects the sequence of modes. Mode changes 
 minimum leg duration. Vehicle changes generally go through a walk. Train and subway can connect directly. Running
 best scores keep the decode linear in the number of windows for a fixed set of modes.
 
+A refine pass checks each leg against physics on its simplified (15 m) path: walking needs a Doppler p85 of at most
+3.3 m/s, trains and subways at least 400 m, flights 30 km. An implausible or unknown leg takes the best plausible mode
+at low confidence, and every trip keeps its ranked candidates for the one-tap mode strip.
+
+Route memory (`RouteMemory`, `LearnedRoute`): fixing a trip's mode stores a 12 m signature of its path. Later fixes
+within 60 m of a remembered route get a bounded prior for that mode (it fades with a 180-day half-life and can be
+forgotten in Settings); the same leg fixed to another mode counts against the old one. Undo restores the list.
+
+Transit lines (`TransitNetwork`, `TransitData`, issue #9): a bundled index of Greater Tokyo's rail, subway, monorail
+and tram lines (OpenStreetMap, built by `scripts/build_transit_index.py`). Fixes along a line's track add corridor
+evidence for rail, and a trip that follows one line end to end is named after it ("Train · Odakyu Line"); a silent
+leg between two stations of one line follows its track. Ambiguous corridors (shared or parallel tracks) get no name.
+
+## Route lines (`Geo.smoothPath`)
+
+Fixes are denoised over a speed-scaled distance window (narrower at corners), simplified (Douglas-Peucker), then drawn
+as a centripetal Catmull-Rom spline converted to Béziers with handles capped at 0.4 of the shorter neighbouring
+segment (no overshoot or loops at hairpins) and resampled evenly. Estimated stretches are drawn dashed.
+
 ## Ski days (`SkiAnalyzer`)
 
 Altitude (barometric) is smoothed and cut at zig-zag turning points (25 m). Falling legs at ski speed are runs, with
@@ -62,14 +98,19 @@ has at least two runs, one lift and 100 m of drop.
 
 ## Fog of World (`FogGrid`, `FogStore`)
 
-Web Mercator tiles at zoom 19 (about 60 m across in Tokyo); each fix clears cells within 35 m along its path. The map
-draws one polygon over the view with merged cleared rectangles as holes. "% explored" groups cells by the district of
-their ~500 m parent tile (reverse geocoded slowly), against built-in areas for Tokyo's 23 wards or an estimate (≈).
+Web Mercator tiles at zoom 19 (about 60 m across in Tokyo); each fix clears cells within 35 m along its path, and
+each cell keeps the date it was first cleared. The map draws one polygon over the view with merged cleared rectangles
+as holes. "% explored" groups cells by the district of their ~500 m parent tile (reverse geocoded slowly), against
+built-in areas for Tokyo's 23 wards or an estimate (≈). Explore adds milestones, a daily fact, new cells per day and a
+visit/travel heatmap (counts per tile at a zoom that suits the view; tap a tile for its records).
 
 ## Self-learning places (`PlaceClusterer`, `PlaceLearner`)
 
-A closed visit joins the known place whose cluster it falls in (user-named places win ties). Renaming a visit names its
-place and relinks other visits in the same cluster, so later visits are named automatically.
+A closed visit joins the known place whose cluster it falls in. A place the person named reaches at least 150 m
+(its radius plus 50 m) and wins over unnamed neighbours, and automatic naming never replaces a person's name.
+Renaming a visit names its place and relinks other visits in the same cluster, so later visits are named
+automatically. Naming failures (no key, Google errors, no point of interest) are not cached: they go to the naming log
+in Settings → Debug and are retried with backoff. The place screen shows photos taken there, notes and visit stats.
 
 ## Google Timeline import (`GoogleTimelineParser`, `GoogleTimelineConverter`, `TimelineImporter`)
 
