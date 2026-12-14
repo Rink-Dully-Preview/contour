@@ -14,7 +14,8 @@ struct HeatmapLayer: MapContent {
     let cells: [HeatmapCell]
 
     var body: some MapContent {
-        ForEach(cells) { cell in
+        // Keyed by zoom and level too: MapKit keeps an element's old shape and colour while its identity stays the same.
+        ForEach(cells, id: \.drawID) { cell in
             MapPolygon(coordinates: coordinates(cell))
                 .foregroundStyle(HeatmapPalette.color(cell.level).opacity(0.25 + Double(cell.level) * 0.12))
         }
@@ -30,4 +31,8 @@ struct HeatmapLayer: MapContent {
             CLLocationCoordinate2D(latitude: bounds.minLatitude, longitude: bounds.maxLongitude)
         ]
     }
+}
+
+private extension HeatmapCell {
+    var drawID: String { "\(zoom)-\(key)-\(level)" }
 }

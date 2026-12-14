@@ -47,6 +47,9 @@ struct ContourMapView: View {
                         .foregroundStyle(Color.black.opacity(0.78))
                         .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
                 }
+                if ui.showHeatmap {
+                    HeatmapLayer(cells: model.fog.heatmapCells(in: ui.visibleRegion))
+                }
                 ForEach(routeLayers) { layer in
                     route(for: layer)
                 }
@@ -280,6 +283,8 @@ struct ContourMapView: View {
     private func handleTap(at point: CGPoint, proxy: MapProxy) {
         guard let coordinate = proxy.convert(point, from: .local) else { return }
         let p = GeoPoint(coordinate.latitude, coordinate.longitude)
+        // On Explore with the heatmap on, a tap opens that cell's records (ExploreView shows them).
+        if ui.showHeatmap, ui.tab == .explore, model.fog.selectHeatmapCell(at: p, in: ui.visibleRegion) { return }
         let span = ui.visibleRegion?.span.latitudeDelta ?? 0.02
         let threshold = max(25, span * Geo.metersPerDegreeLatitude * 0.035)
         var best: (TimelineItem, Double)?
