@@ -109,15 +109,18 @@ struct RouteGeometry {
             // its two real ends, so the spline never invents a curve where nothing was recorded.
             var curve: [GeoPoint] = []
             var built: [Run] = []
-            let runs = EstimatedGaps.runs(points: pts, times: ts, hasLeadIn: item.leadIn != nil,
-                                          hasLeadOut: item.leadOut != nil && !samples.isEmpty,
-                                          allEstimated: samples.isEmpty)
-            for run in runs {
+            let stretches = EstimatedGaps.runs(points: pts, times: ts, hasLeadIn: item.leadIn != nil,
+                                               hasLeadOut: item.leadOut != nil && !samples.isEmpty,
+                                               allEstimated: samples.isEmpty)
+            let track = RouteGeometry.track(for: item, points: pts, accuracies: accs, runs: stretches,
+                                            hasSamples: !samples.isEmpty)
+            for (k, run) in stretches.enumerated() {
                 let piece = Array(pts[run.range])
-                // Speed-aware: slow, vague stretches are smoothed much more than a train's (issue #5).
-                let drawn = run.isEstimated ? piece
+                // A train on a known line follows its track; otherwise speed-aware smoothing: slow, vague
+                // stretches are smoothed much more than a train's (issue #5).
+                let drawn = track.map { Geo.smoothPath($0[k], tolerance: 3, spacing: 8) } ?? (run.isEstimated ? piece
                     : Geo.smoothPath(piece, speeds: Array(raw[run.range]), accuracies: Array(accs[run.range]),
-                                     times: Array(ts[run.range]), tolerance: 3, spacing: 8)
+                                     times: Array(ts[run.range]), tolerance: 3, spacing: 8))
                 built.append(Run(coordinates: drawn.map(coordinate), isEstimated: run.isEstimated))
                 curve += curve.last == drawn.first ? Array(drawn.dropFirst()) : drawn
             }
@@ -126,6 +129,24 @@ struct RouteGeometry {
         }
         display = displayPoints.map(coordinate)
         displayCumulative = Geo.cumulativeDistances(displayPoints)
+    }
+
+    /// A rail trip on a named line, drawn along the line's track (display only): one piece per run, or nil when
+    /// the line is unknown or the fixes leave its track. A silent leg follows the track between its ends.
+    private static func track(for item: TimelineItem, points: [GeoPoint], accuracies: [Double],
+                              runs: [EstimatedGaps.Run], hasSamples: Bool) -> [[GeoPoint]]? {
+        guard item.isTrip, item.mode == .train || item.mode == .subway,
+              let name = item.routeName, !name.isEmpty else { return nil }
+        let network = TransitNetwork.bundled
+        if !hasSamples {
+            guard runs.count == 1, let a = item.leadIn, let b = item.leadOut,
+                  let path = network.track(from: a, to: b, line: name) else { return nil }
+            return [path]
+        }
+        let pieces = network.trackRuns(points: points, accuracies: accuracies, runs: runs,
+                                       leadIn: item.leadIn != nil, leadOut: item.leadOut != nil,
+                                       line: name, mode: item.mode)
+        return pieces?.count == runs.count ? pieces : nil
     }
 
     /// The first part of the drawn curve, for the draw-in animation.
@@ -312,7 +333,7 @@ final class TimelineUIState {
     }
 
     func geometry(for item: TimelineItem) -> RouteGeometry {
-        let key = "\(item.samples.count)|\(item.endDate.timeIntervalSince1970)|\(item.startDate.timeIntervalSince1970)|\(item.modeRaw)"
+        let key = "\(item.samples.count)|\(item.endDate.timeIntervalSince1970)|\(item.startDate.timeIntervalSince1970)|\(item.modeRaw)|\(item.routeName ?? "")"
         if let hit = cache[item.id], hit.key == key { return hit.geometry }
         let g = RouteGeometry(item: item)
         cache[item.id] = (key, g)

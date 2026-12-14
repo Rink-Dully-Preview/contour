@@ -53,20 +53,26 @@ final class TransitNetwork: @unchecked Sendable {
         let line: Int
         let a: GeoPoint
         let b: GeoPoint
+        /// Which of the line's paths, and the index of `a` in it.
+        var path = 0
+        var index = 0
     }
 
     private static let tile = 500.0
     private var segments: [Segment] = []
     private var segmentTiles: [Int64: [Int]] = [:]
     private var stationTiles: [Int64: [(line: Int, station: Int)]] = [:]
+    /// Metres along each path of each line, by vertex.
+    private var cumulative: [[[Double]]] = []
 
     init(lines: [TransitLine]) {
         self.lines = lines
         for (li, line) in lines.enumerated() {
-            for path in line.paths where path.count >= 2 {
+            cumulative.append(line.paths.map(Geo.cumulativeDistances))
+            for (pi, path) in line.paths.enumerated() where path.count >= 2 {
                 for k in 1..<path.count {
                     let index = segments.count
-                    segments.append(Segment(line: li, a: path[k - 1], b: path[k]))
+                    segments.append(Segment(line: li, a: path[k - 1], b: path[k], path: pi, index: k - 1))
                     for key in Self.tiles(covering: path[k - 1], path[k]) { segmentTiles[key, default: []].append(index) }
                 }
             }
@@ -246,22 +252,132 @@ final class TransitNetwork: @unchecked Sendable {
                             from: best.1.name, to: best.2.name)
     }
 
-    /// The stretch of `line` between the points nearest to `a` and `b`, to draw a silent leg along the track.
+    /// The stretch of `line` between where `a` and `b` fall on its track (each within `within` of it), with `a` and
+    /// `b` at the ends: a silent leg drawn and measured along the track instead of a straight line.
     func path(on lineID: Int, from a: GeoPoint, to b: GeoPoint, within: Double = 400) -> [GeoPoint]? {
-        guard let line = lines.first(where: { $0.id == lineID }) else { return nil }
-        var best: (path: [GeoPoint], cost: Double)?
-        for path in line.paths where path.count >= 2 {
-            let ia = path.indices.min { Geo.distance(path[$0], a) < Geo.distance(path[$1], a) }!
-            let ib = path.indices.min { Geo.distance(path[$0], b) < Geo.distance(path[$1], b) }!
-            let cost = Geo.distance(path[ia], a) + Geo.distance(path[ib], b)
-            guard Geo.distance(path[ia], a) <= within, Geo.distance(path[ib], b) <= within, ia != ib else { continue }
-            if cost < (best?.cost ?? .infinity) {
-                let piece = ia < ib ? Array(path[ia...ib]) : Array(path[ib...ia].reversed())
-                best = (piece, cost)
+        guard let li = lines.firstIndex(where: { $0.id == lineID }) else { return nil }
+        let la = locate(a, line: li, within: within), lb = locate(b, line: li, within: within)
+        let best = Set(la.keys).intersection(lb.keys)
+            .filter { abs(la[$0]!.along - lb[$0]!.along) > 1 }
+            .min { la[$0]!.distance + lb[$0]!.distance < la[$1]!.distance + lb[$1]!.distance }
+        guard let pi = best else { return nil }
+        return [a] + stretch(line: li, path: pi, from: la[pi]!.along, to: lb[pi]!.along) + [b]
+    }
+
+    // MARK: Drawing along the track (issue #5, display only)
+
+    /// Where `p` falls on each path of line `li` that passes within `radius` (at most 500 m): metres along the
+    /// path, the nearest point on it and how far that is.
+    private func locate(_ p: GeoPoint, line li: Int, within radius: Double) -> [Int: (along: Double, point: GeoPoint, distance: Double)] {
+        var best: [Int: (along: Double, point: GeoPoint, distance: Double)] = [:]
+        var seen = Set<Int>()
+        let proj = LocalProjection(origin: p)
+        for key in Self.neighbourhood(p, radius: min(radius, Self.tile)) {
+            for index in segmentTiles[key] ?? [] where segments[index].line == li && seen.insert(index).inserted {
+                let seg = segments[index]
+                let a = proj.project(seg.a), b = proj.project(seg.b)
+                let dx = b.x - a.x, dy = b.y - a.y
+                let len2 = dx * dx + dy * dy
+                let t = len2 > 0 ? Stats.clamp((-a.x * dx - a.y * dy) / len2, 0, 1) : 0
+                let d = hypot(a.x + t * dx, a.y + t * dy)
+                guard d <= radius, d < (best[seg.path]?.distance ?? .infinity) else { continue }
+                let cum = cumulative[li][seg.path]
+                best[seg.path] = (cum[seg.index] + t * (cum[seg.index + 1] - cum[seg.index]),
+                                  Geo.interpolate(seg.a, seg.b, t), d)
             }
         }
-        guard let piece = best?.path else { return nil }
-        return [a] + piece + [b]
+        return best
+    }
+
+    /// The track of one path between two positions along it (metres), in the order given, ends included.
+    private func stretch(line li: Int, path pi: Int, from s0: Double, to s1: Double) -> [GeoPoint] {
+        let path = lines[li].paths[pi], cum = cumulative[li][pi]
+        func at(_ s: Double) -> GeoPoint {
+            let x = Stats.clamp(s, 0, cum.last ?? 0)
+            var i = 0
+            while i < cum.count - 2 && cum[i + 1] < x { i += 1 }
+            let span = cum[i + 1] - cum[i]
+            return Geo.interpolate(path[i], path[i + 1], span > 0 ? (x - cum[i]) / span : 0)
+        }
+        let lo = min(s0, s1), hi = max(s0, s1)
+        guard hi - lo > 0.01 else { return [at(lo)] }
+        var out = [at(lo)]
+        for i in cum.indices where cum[i] > lo && cum[i] < hi { out.append(path[i]) }
+        out.append(at(hi))
+        return s0 <= s1 ? out : out.reversed()
+    }
+
+    /// A rail trip's line drawn along the track it rode. `points` is the drawn line (with the lead-in and lead-out
+    /// at its ends when `leadIn` / `leadOut`), cut into `runs`. Every fix must lie within its accuracy (at least
+    /// 30 m) of one path of the named line, in one direction along it (90 % of them; the rest are treated as
+    /// glitches); then each run becomes the stretch of track between where its ends fall, and the lead-in and
+    /// lead-out join the track with a straight piece. Nil when the line is unknown or the fixes leave it, so a
+    /// route is never invented.
+    func trackRuns(points: [GeoPoint], accuracies: [Double], runs: [EstimatedGaps.Run], leadIn: Bool, leadOut: Bool,
+                   line name: String, mode: TransportMode) -> [[GeoPoint]]? {
+        guard mode == .train || mode == .subway, points.count == accuracies.count else { return nil }
+        let first = leadIn ? 1 : 0, last = points.count - (leadOut ? 2 : 1)
+        guard last - first >= 1 else { return nil }
+        let candidates = lines.indices.filter { lines[$0].name == name && lines[$0].kind.isRail }
+        var chosen: (line: Int, path: Int, along: [Double?], share: Double, offset: Double)?
+        for li in candidates {
+            var located: [Int: [Double?]] = [:], offsets: [Int: Double] = [:]
+            for i in first...last {
+                let hits = locate(points[i], line: li, within: max(30, accuracies[i]))
+                for pi in lines[li].paths.indices {
+                    located[pi, default: Array(repeating: nil, count: last - first + 1)][i - first] = hits[pi]?.along
+                    offsets[pi, default: 0] += hits[pi]?.distance ?? 0
+                }
+            }
+            for (pi, along) in located {
+                let found = along.compactMap { $0 }
+                let share = Double(found.count) / Double(along.count)
+                guard share >= 0.9, found.count >= 2 else { continue }
+                // One direction: no step back by more than GPS jitter.
+                let forward = found.last! >= found.first!
+                let backwards = zip(found, found.dropFirst()).contains { forward ? $1 < $0 - 40 : $1 > $0 + 40 }
+                guard !backwards else { continue }
+                let offset = offsets[pi, default: 0] / Double(found.count)
+                if chosen == nil || share > chosen!.share || (share == chosen!.share && offset < chosen!.offset) {
+                    chosen = (li, pi, along, share, offset)
+                }
+            }
+        }
+        guard let c = chosen else { return nil }
+        // Positions along the track for every fix, never stepping back; a glitch takes its predecessor's.
+        let found = c.along.compactMap { $0 }
+        let forward = found.last! >= found.first!
+        var positions: [Double?] = Array(repeating: nil, count: points.count)
+        var previous = found.first!
+        for i in first...last {
+            let s = c.along[i - first] ?? previous
+            previous = forward ? max(previous, s) : min(previous, s)
+            positions[i] = previous
+        }
+        func piece(_ i: Int) -> [GeoPoint] {
+            switch (positions[i], positions[i + 1]) {
+            case let (a?, b?): return stretch(line: c.line, path: c.path, from: a, to: b)
+            case let (nil, b?): return [points[i]] + stretch(line: c.line, path: c.path, from: b, to: b)
+            case let (a?, nil): return stretch(line: c.line, path: c.path, from: a, to: a) + [points[i + 1]]
+            case (nil, nil): return [points[i], points[i + 1]]
+            }
+        }
+        return runs.map { run in
+            var out: [GeoPoint] = []
+            for i in run.range.lowerBound..<max(run.range.lowerBound, run.range.upperBound) {
+                let p = piece(i)
+                out += out.last.map { Geo.distance($0, p[0]) < 0.5 } == true ? Array(p.dropFirst()) : p
+            }
+            return out.isEmpty ? [points[run.range.lowerBound]] : out
+        }
+    }
+
+    /// A silent rail leg drawn along the named line's track between its two ends, when both are near it.
+    func track(from a: GeoPoint, to b: GeoPoint, line name: String, within: Double = 400) -> [GeoPoint]? {
+        for li in lines.indices where lines[li].name == name && lines[li].kind.isRail {
+            if let p = path(on: lines[li].id, from: a, to: b, within: within) { return p }
+        }
+        return nil
     }
 }
 

@@ -96,6 +96,72 @@ final class TransitLineTests: XCTestCase {
         XCTAssertGreaterThan(leg?.stats.distance ?? 0, Geo.distance(l.stations[0].point, l.stations[4].point))
     }
 
+    /// Issue #5: a ride on a known line is drawn along its track (display only), in both directions, with the
+    /// dashed stretch of a tunnel following the track too; fixes beside the track are never snapped to it.
+    func testRideIsDrawnAlongTheTrack() throws {
+        let network = TransitNetwork(lines: [line(1, "Test Line"), line(2, "Far Line", offset: 900)])
+        let track = network.lines[0].paths[0]
+        for reverse in [false, true] {
+            let path = reverse ? Array(track.reversed()) : track
+            var fixes = ride(along: path, seed: 11)
+            // A tunnel: no fixes over the middle fifth, so that step is an estimated (dashed) run.
+            let n = fixes.count
+            fixes.removeSubrange((2 * n / 5)..<(3 * n / 5))
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            var times: [Date] = []
+            for i in fixes.indices { times.append(start.addingTimeInterval(Double(i) * 4 + (i >= 2 * n / 5 ? 150 : 0))) }
+            let lead = Geo.destination(from: fixes[0], distance: 80, bearing: 200)
+            let out = Geo.destination(from: fixes.last!, distance: 70, bearing: 20)
+            let points = [lead] + fixes + [out]
+            let times2 = [start.addingTimeInterval(-60)] + times + [times.last!.addingTimeInterval(60)]
+            let runs = EstimatedGaps.runs(points: points, times: times2, hasLeadIn: true, hasLeadOut: true)
+            XCTAssertTrue(runs.contains(where: \.isEstimated))
+            let drawn = try XCTUnwrap(network.trackRuns(points: points, accuracies: points.map { _ in 10 }, runs: runs,
+                                                        leadIn: true, leadOut: true, line: "Test Line", mode: .train))
+            XCTAssertEqual(drawn.count, runs.count)
+            let all = drawn.flatMap { $0 }
+            XCTAssertEqual(all.first, lead)
+            XCTAssertEqual(all.last, out)
+            // Everything but the two short connectors lies on the track.
+            let onTrack = all.dropFirst().dropLast().filter { network.linesNear($0, within: 1, rail: true)[0] != nil }
+            XCTAssertEqual(onTrack.count, all.count - 2, "reverse \(reverse)")
+            // The tunnel follows the track's vertices instead of one straight chord.
+            let tunnel = try XCTUnwrap(zip(runs, drawn).first { $0.0.isEstimated && $0.0.range.lowerBound > 0 }?.1)
+            XCTAssertGreaterThan(tunnel.count, 4)
+            // Drawn in the direction travelled, never doubling back.
+            let positions = all.dropFirst().dropLast().map { p in track.indices.min { Geo.distance(track[$0], p) < Geo.distance(track[$1], p) }! }
+            XCTAssertTrue(zip(positions, positions.dropFirst()).allSatisfy { reverse ? $1 <= $0 + 1 : $1 >= $0 - 1 })
+        }
+        // Fixes 200 m beside the track: not this line's route, so nothing is snapped.
+        let road = line(9, "Road", offset: 200).paths[0]
+        let beside = ride(along: road, seed: 12)
+        let times = beside.indices.map { Date(timeIntervalSince1970: 1_800_000_000 + Double($0) * 4) }
+        let runs = EstimatedGaps.runs(points: beside, times: times)
+        XCTAssertNil(network.trackRuns(points: beside, accuracies: beside.map { _ in 10 }, runs: runs,
+                                       leadIn: false, leadOut: false, line: "Test Line", mode: .train))
+        // A bus is never drawn on a rail track, and an unknown name finds nothing.
+        let fixes = ride(along: track, seed: 13)
+        let r = EstimatedGaps.runs(points: fixes, times: fixes.indices.map { Date(timeIntervalSince1970: Double($0) * 4) })
+        XCTAssertNil(network.trackRuns(points: fixes, accuracies: fixes.map { _ in 10 }, runs: r, leadIn: false,
+                                       leadOut: false, line: "Test Line", mode: .bus))
+        XCTAssertNil(network.trackRuns(points: fixes, accuracies: fixes.map { _ in 10 }, runs: r, leadIn: false,
+                                       leadOut: false, line: "Other Line", mode: .train))
+    }
+
+    /// A silent leg between two stations is drawn along the track between them, ends included.
+    func testSilentLegTrackBetweenStations() throws {
+        let network = TransitNetwork(lines: [line(1, "Test Line")])
+        let l = network.lines[0]
+        let a = Geo.destination(from: l.stations[1].point, distance: 60, bearing: 90)
+        let b = Geo.destination(from: l.stations[3].point, distance: 60, bearing: 270)
+        let path = try XCTUnwrap(network.track(from: a, to: b, line: "Test Line"))
+        XCTAssertEqual(path.first, a)
+        XCTAssertEqual(path.last, b)
+        XCTAssertTrue(path.dropFirst().dropLast().allSatisfy { network.linesNear($0, within: 1)[0] != nil })
+        XCTAssertGreaterThan(Geo.pathLength(path), Geo.distance(a, b))
+        XCTAssertNil(network.track(from: a, to: Geo.destination(from: b, distance: 2_000, bearing: 345), line: "Test Line"))
+    }
+
     func testBundledNetworkLoads() {
         let network = TransitNetwork.bundled
         // Empty until scripts/build_transit_index.py has run; then every line has track and a name.
