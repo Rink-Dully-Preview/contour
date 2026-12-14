@@ -13,14 +13,15 @@ struct ItemStats: Codable, Equatable, Sendable {
 
     /// - Parameter leadIn: where the item started from (the previous item's last fix), so a trip's distance
     ///   includes the stretch from the visit it left, and a silent subway leg still has its length.
-    ///   `leadOut` is only used by legs without fixes (a silent subway ride): its length is lead-in to lead-out.
+    ///   `leadOut` is where the line ends when that is not its last fix: where a leg without fixes came back
+    ///   up, or the place an unrecorded arrival ended at.
     static func compute(samples: [GeoSample], start: Date, end: Date, leadIn: GeoPoint? = nil,
                         leadOut: GeoPoint? = nil) -> ItemStats {
         var s = ItemStats()
         s.duration = max(0, end.timeIntervalSince(start))
         var points = samples.map(\.point)
         if let lead = leadIn { points.insert(lead, at: 0) }
-        if samples.isEmpty, let out = leadOut { points.append(out) }
+        if let out = leadOut { points.append(out) }
         s.distance = Geo.pathLength(points)
         s.averageSpeed = s.duration > 0 ? s.distance / s.duration : 0
 

@@ -36,6 +36,7 @@ let package = Package(
                 "Engine/PlaceNames.swift",
                 "Engine/RawTrace.swift",
                 "Engine/TransitLines.swift",
+                "Engine/TransitData.swift",
                 "Engine/EstimatedGaps.swift",
                 "Engine/InsightsAggregates.swift",
                 "Engine/ExploreStats.swift",

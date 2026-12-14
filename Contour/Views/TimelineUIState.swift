@@ -73,7 +73,7 @@ struct RouteGeometry {
             spds.append(max(0, s.speed))
             ts.append(s.timestamp)
         }
-        if item.isTrip, samples.isEmpty, let out = item.leadOut {
+        if item.isTrip, let out = item.leadOut {
             pts.append(out)
             alts.append(alts.last ?? 0)
             spds.append(0)
@@ -102,7 +102,10 @@ struct RouteGeometry {
             // its two real ends, so the spline never invents a curve where nothing was recorded.
             var curve: [GeoPoint] = []
             var built: [Run] = []
-            for run in EstimatedGaps.runs(points: pts, times: ts, allEstimated: samples.isEmpty) {
+            let runs = EstimatedGaps.runs(points: pts, times: ts, hasLeadIn: item.leadIn != nil,
+                                          hasLeadOut: item.leadOut != nil && !samples.isEmpty,
+                                          allEstimated: samples.isEmpty)
+            for run in runs {
                 let piece = Array(pts[run.range])
                 let drawn = run.isEstimated ? piece : Geo.smoothPath(piece, tolerance: 3, spacing: 8)
                 built.append(Run(coordinates: drawn.map(coordinate), isEstimated: run.isEstimated))

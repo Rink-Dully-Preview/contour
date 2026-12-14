@@ -17,28 +17,37 @@ enum EstimatedGaps {
     static let minimumDuration: TimeInterval = 120
     static let minimumDistance = 200.0
 
-    /// Steps `i → i + 1` that cross a silence.
-    static func gapSteps(points: [GeoPoint], times: [Date]) -> [Int] {
+    /// Steps `i → i + 1` that cross a silence. With `hasLeadIn` the first point is where the previous item
+    /// ended: when the segmenter had to estimate the moment of leaving (no fixes around it), that hop has time in
+    /// it, and a long one is a start that was not recorded. Likewise `hasLeadOut` for the hop to the next place.
+    static func gapSteps(points: [GeoPoint], times: [Date], hasLeadIn: Bool = false,
+                         hasLeadOut: Bool = false) -> [Int] {
         guard points.count >= 2, points.count == times.count else { return [] }
         let intervals = zip(times.dropFirst(), times).map { $0.timeIntervalSince($1) }.filter { $0 > 0 }
         let typical = intervals.isEmpty ? 0 : Stats.median(intervals)
         let threshold = max(minimumSilence, intervalFactor * typical)
         var out: [Int] = []
         for i in 0..<(points.count - 1) {
+            let hop = Geo.distance(points[i], points[i + 1])
             let dt = times[i + 1].timeIntervalSince(times[i])
+            if (hasLeadIn && i == 0) || (hasLeadOut && i == points.count - 2) {
+                if dt >= minimumDuration || (dt >= 20 && hop >= minimumDistance) { out.append(i) }
+                continue
+            }
             guard dt >= threshold else { continue }
-            if dt >= minimumDuration || Geo.distance(points[i], points[i + 1]) >= minimumDistance { out.append(i) }
+            if dt >= minimumDuration || hop >= minimumDistance { out.append(i) }
         }
         return out
     }
 
     /// The points split into solid runs and one-step estimated runs, in order, covering every point.
-    static func runs(points: [GeoPoint], times: [Date], allEstimated: Bool = false) -> [Run] {
+    static func runs(points: [GeoPoint], times: [Date], hasLeadIn: Bool = false, hasLeadOut: Bool = false,
+                     allEstimated: Bool = false) -> [Run] {
         guard points.count >= 2 else { return points.isEmpty ? [] : [Run(range: 0...0, isEstimated: allEstimated)] }
         if allEstimated { return [Run(range: 0...(points.count - 1), isEstimated: true)] }
         var out: [Run] = []
         var start = 0
-        for g in gapSteps(points: points, times: times) {
+        for g in gapSteps(points: points, times: times, hasLeadIn: hasLeadIn, hasLeadOut: hasLeadOut) {
             if g > start { out.append(Run(range: start...g, isEstimated: false)) }
             out.append(Run(range: g...(g + 1), isEstimated: true))
             start = g + 1
@@ -48,19 +57,22 @@ enum EstimatedGaps {
     }
 
     /// Metres of the line that cross silences.
-    static func estimatedDistance(points: [GeoPoint], times: [Date], allEstimated: Bool = false) -> Double {
+    static func estimatedDistance(points: [GeoPoint], times: [Date], hasLeadIn: Bool = false,
+                                  hasLeadOut: Bool = false, allEstimated: Bool = false) -> Double {
         if allEstimated { return Geo.pathLength(points) }
-        return gapSteps(points: points, times: times).reduce(0) { $0 + Geo.distance(points[$1], points[$1 + 1]) }
+        return gapSteps(points: points, times: times, hasLeadIn: hasLeadIn, hasLeadOut: hasLeadOut)
+            .reduce(0) { $0 + Geo.distance(points[$1], points[$1 + 1]) }
     }
 
     /// The line of a trip as the segmenter and the map see it: the lead-in (where the previous item ended), the
-    /// fixes, and for a leg without fixes its lead-out, with the moments they belong to.
+    /// fixes, and the lead-out (where a leg without fixes came back up, or the place an unrecorded arrival
+    /// ended at), with the moments they belong to.
     static func line(samples: [GeoSample], start: Date, end: Date, leadIn: GeoPoint?,
                      leadOut: GeoPoint?) -> (points: [GeoPoint], times: [Date]) {
         var points: [GeoPoint] = [], times: [Date] = []
         if let l = leadIn { points.append(l); times.append(start) }
         for s in samples { points.append(s.point); times.append(s.timestamp) }
-        if samples.isEmpty, let o = leadOut { points.append(o); times.append(end) }
+        if let o = leadOut { points.append(o); times.append(end) }
         return (points, times)
     }
 }
