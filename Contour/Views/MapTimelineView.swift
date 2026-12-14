@@ -32,6 +32,11 @@ struct MapTimelineView: View {
                     .presentationDetents([.medium])
                     .presentationBackground(Theme.sheet)
             }
+            .sheet(item: $ui.placeDetail) { place in
+                PlaceDetailView(ui: ui, place: place)
+                    .presentationDetents([.large])
+                    .presentationBackground(Theme.sheet)
+            }
     }
 }
 

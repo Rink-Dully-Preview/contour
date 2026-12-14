@@ -37,6 +37,7 @@ final class AppModel {
     @ObservationIgnored private(set) var learner: PlaceLearner
     @ObservationIgnored private(set) var recorder: TimelineRecorder
     @ObservationIgnored private(set) var exporter: Exporter
+    @ObservationIgnored private(set) var routes: RouteMemoryStore
     @ObservationIgnored private var filter = KalmanFilter2D()
     private let log = Logger(subsystem: "app.contour", category: "app")
 
@@ -52,6 +53,7 @@ final class AppModel {
         self.learner = learner
         recorder = TimelineRecorder(context: container.mainContext, learner: learner)
         exporter = Exporter(context: container.mainContext)
+        routes = RouteMemoryStore(context: container.mainContext)
         fog = FogStore(persistent: !demo)
         wire()
         if demo { loadDemo() }
@@ -65,7 +67,7 @@ final class AppModel {
     }
 
     var context: ModelContext { container.mainContext }
-    var editor: TimelineEditor { TimelineEditor(context: context, learner: learner) }
+    var editor: TimelineEditor { TimelineEditor(context: context, learner: learner, routes: routes) }
 
     private func wire() {
         location.onLocations = { [weak self] locations in self?.handle(locations) }
@@ -171,6 +173,7 @@ final class AppModel {
         learner = PlaceLearner(context: container.mainContext)
         recorder = TimelineRecorder(context: container.mainContext, learner: learner)
         exporter = Exporter(context: container.mainContext)
+        routes = RouteMemoryStore(context: container.mainContext)
         fog = FogStore(persistent: !on)
         filter = KalmanFilter2D()
         configureRecorder()

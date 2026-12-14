@@ -45,6 +45,20 @@ final class TimelineItem {
     var healthFetchedAt: Date?
     var photoIDs: [String] = []
     var photosFetchedAt: Date?
+    /// Part of the line crosses a silence with no fixes (drawn dashed). `estimatedDistance` is the share of
+    /// `distance` that crosses those silences, so charts can leave it out of measured numbers.
+    var hasEstimatedSegments: Bool = false
+    var estimatedDistance: Double = 0
+    /// The line or route taken ("Odakyu Line"), when the bundled transit index matched it confidently.
+    var routeName: String?
+    var routeConfidence: Double = 0
+    /// The decoder's other likely modes for this trip, best first (raw values), for the one-tap mode strip.
+    var modeCandidatesRaw: [String] = []
+    /// Why this visit has no name yet ("No Google key", "Google: HTTP 403", "No results nearby"), for Settings
+    /// and the item detail. Cleared when a name is found.
+    var namingFailure: String?
+    var namingAttempts: Int = 0
+    var namingAttemptedAt: Date?
     var place: Place?
     @Relationship(deleteRule: .nullify, inverse: \LocationSample.item)
     var samples: [LocationSample] = []
@@ -90,7 +104,17 @@ final class TimelineItem {
         if let t = customTitle, !t.isEmpty { return t }
         if isVisit { return place?.name ?? "Unknown place" }
         if mode == .lift, let d = detail { return d }
+        if let line = routeName, !line.isEmpty, mode.isTransit { return "\(mode.title) · \(line)" }
         return mode.title
+    }
+
+    /// The decoder's ranked alternatives, best first.
+    var modeCandidates: [TransportMode] { modeCandidatesRaw.compactMap(TransportMode.init(rawValue:)) }
+
+    /// Up to six modes for the one-tap strip: the current mode, the decoder's alternatives, then common ones.
+    /// `.unknown` is always offered last (shown as "?").
+    var quickModes: [TransportMode] {
+        TransportMode.quickPicks(current: mode, candidates: modeCandidates)
     }
 
     var sortedSamples: [LocationSample] { samples.sorted { $0.timestamp < $1.timestamp } }
@@ -123,6 +147,11 @@ final class TimelineItem {
         radius = d.radius
         confidence = d.confidence
         detail = d.detail
+        hasEstimatedSegments = d.hasEstimatedSegments
+        estimatedDistance = d.estimatedDistance
+        routeName = d.routeName
+        routeConfidence = d.routeConfidence
+        modeCandidatesRaw = d.modeCandidates.map(\.rawValue)
         leadInLatitude = d.leadIn?.latitude
         leadInLongitude = d.leadIn?.longitude
         leadOutLatitude = d.leadOut?.latitude

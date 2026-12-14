@@ -1,18 +1,57 @@
 import Foundation
 import SwiftData
 
+/// One mode change, with what it replaced, so the "Changed to Cycle · Undo" toast can put everything back.
+struct ModeChange: Equatable, Identifiable {
+    let id = UUID()
+    let itemID: UUID
+    let from: TransportMode
+    let to: TransportMode
+    let previousDetail: String?
+    let previousRouteName: String?
+    let wasUserEdited: Bool
+    let wasClosed: Bool
+    /// The learned route this change taught, and that route as it was before (nil when it was new).
+    let routeID: UUID?
+    let previousRoute: RouteMemoryEntry?
+}
+
 /// Hand edits to the timeline: rename, fix mode, merge, split, delete, rebuild a day.
 /// Edited items are marked so the recorder never rewrites them.
 @MainActor
 struct TimelineEditor {
     let context: ModelContext
     let learner: PlaceLearner
+    /// Where mode corrections are remembered (issue #4); nil in previews and tests.
+    var routes: RouteMemoryStore? = nil
 
-    func setMode(_ item: TimelineItem, _ mode: TransportMode) {
-        guard item.isTrip else { return }
+    /// Sets a trip's mode and remembers it for the same route. Picking the mode it already has confirms it
+    /// (the "?" goes and the route is remembered). Returns the change for undo.
+    @discardableResult
+    func setMode(_ item: TimelineItem, _ mode: TransportMode) -> ModeChange? {
+        guard item.isTrip else { return nil }
+        let before = (mode: item.mode, detail: item.detail, line: item.routeName, edited: item.isUserEdited,
+                      closed: item.isClosed)
         item.mode = mode
         if mode != .lift { item.detail = nil }
+        if !mode.isTransit { item.routeName = nil }
+        let learned = mode == .unknown ? nil : routes?.learn(from: item, mode: mode)
         markEdited(item)
+        save()
+        return ModeChange(itemID: item.id, from: before.mode, to: mode, previousDetail: before.detail,
+                          previousRouteName: before.line, wasUserEdited: before.edited, wasClosed: before.closed,
+                          routeID: learned?.id, previousRoute: learned?.previous)
+    }
+
+    /// Reverts a mode change, including what it taught the route memory.
+    func undo(_ change: ModeChange, on item: TimelineItem) {
+        guard item.id == change.itemID else { return }
+        item.mode = change.from
+        item.detail = change.previousDetail
+        item.routeName = change.previousRouteName
+        item.isUserEdited = change.wasUserEdited
+        item.isClosed = change.wasClosed
+        if let id = change.routeID { routes?.restore(id: id, to: change.previousRoute) }
         save()
     }
 

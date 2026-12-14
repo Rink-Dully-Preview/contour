@@ -22,6 +22,14 @@ struct SegmentDraft: Equatable, Sendable {
     var leadOut: GeoPoint?
     /// "Chairlift" or "Gondola" for lift legs.
     var detail: String?
+    /// The line crosses a silence with no fixes; `estimatedDistance` is how much of `stats.distance` that is.
+    var hasEstimatedSegments = false
+    var estimatedDistance = 0.0
+    /// Other likely modes, best first (the decoder's ranking), for the one-tap mode strip.
+    var modeCandidates: [TransportMode] = []
+    /// A named transit line ("Odakyu Line") matched against the bundled corridor index.
+    var routeName: String?
+    var routeConfidence = 0.0
 }
 
 struct SegmenterConfig: Sendable {

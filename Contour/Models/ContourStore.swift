@@ -3,7 +3,7 @@ import SwiftData
 
 /// The SwiftData store. Everything lives on the device; there is no CloudKit and no server.
 enum ContourStore {
-    static let schema = Schema([TimelineItem.self, LocationSample.self, Place.self])
+    static let schema = Schema([TimelineItem.self, LocationSample.self, Place.self, LearnedRoute.self])
 
     static func makeContainer(inMemory: Bool) throws -> ModelContainer {
         let config = ModelConfiguration("Contour", schema: schema, isStoredInMemoryOnly: inMemory,

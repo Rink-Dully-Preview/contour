@@ -41,6 +41,15 @@ struct RouteGeometry {
     let displayPoints: [GeoPoint]
     let display: [CLLocationCoordinate2D]
     let displayCumulative: [Double]
+    /// The drawn line split into measured stretches and estimated ones (a silence with no fixes between two real
+    /// points), in order. The map draws estimated runs dashed; together they are `display`.
+    let runs: [Run]
+    var hasEstimatedRuns: Bool { runs.contains(where: \.isEstimated) }
+
+    struct Run {
+        let coordinates: [CLLocationCoordinate2D]
+        let isEstimated: Bool
+    }
 
     var length: Double { cumulative.last ?? 0 }
 
@@ -82,10 +91,28 @@ struct RouteGeometry {
         displaySpeeds = ProfileSmoothing.smooth(spds, cumulative: cumulative,
                                                 halfWindow: ProfileSmoothing.halfWindow(forLength: length, minimum: 8) / 2)
         times = ts
-        let curve = item.isVisit ? [item.center] : Geo.smoothPath(pts, tolerance: 3, spacing: 8)
-        displayPoints = curve
-        display = curve.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-        displayCumulative = Geo.cumulativeDistances(curve)
+        func coordinate(_ p: GeoPoint) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude)
+        }
+        if item.isVisit {
+            displayPoints = [item.center]
+            runs = [Run(coordinates: [coordinate(item.center)], isEstimated: false)]
+        } else {
+            // Measured stretches are smoothed on their own; a silence stays a plain (dashed) connector between
+            // its two real ends, so the spline never invents a curve where nothing was recorded.
+            var curve: [GeoPoint] = []
+            var built: [Run] = []
+            for run in EstimatedGaps.runs(points: pts, times: ts, allEstimated: samples.isEmpty) {
+                let piece = Array(pts[run.range])
+                let drawn = run.isEstimated ? piece : Geo.smoothPath(piece, tolerance: 3, spacing: 8)
+                built.append(Run(coordinates: drawn.map(coordinate), isEstimated: run.isEstimated))
+                curve += curve.last == drawn.first ? Array(drawn.dropFirst()) : drawn
+            }
+            displayPoints = curve.isEmpty ? pts : curve
+            runs = built
+        }
+        display = displayPoints.map(coordinate)
+        displayCumulative = Geo.cumulativeDistances(displayPoints)
     }
 
     /// The first part of the drawn curve, for the draw-in animation.
@@ -215,6 +242,12 @@ final class TimelineUIState {
     var showSettings = false
     var showCalendar = false
     var profileMetric: ProfileMetric = .elevation
+    /// The place screen (issue #8): set with `showPlace(_:)`, presented as a sheet by `MapTimelineView`.
+    var placeDetail: Place?
+    /// The last one-tap mode change, for the "Changed to Cycle · Undo" toast (issue #4).
+    var modeUndo: ModeChange?
+    /// Visit/travel density over the map, beside the fog layer (issue #7).
+    var showHeatmap = false
     @ObservationIgnored private var cache: [UUID: (key: String, geometry: RouteGeometry)] = [:]
     /// What MapKit has shown it allows for pitch (see `PitchLimit`), and the last framing, to correct it once.
     @ObservationIgnored private var pitchLimit = PitchLimit()
@@ -323,6 +356,12 @@ final class TimelineUIState {
         }
         guard !pts.isEmpty else { return }
         move(to: cameraFitting(pts, altitudes: heights, pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
+    }
+
+    /// Opens the place screen for a visit's place (does nothing for an unnamed visit without a place).
+    func showPlace(_ place: Place?) {
+        guard let place else { return }
+        placeDetail = place
     }
 
     func fly(to point: GeoPoint, span: Double = 700) {
