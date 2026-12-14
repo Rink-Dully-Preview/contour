@@ -17,6 +17,8 @@ final class AppModel {
     private(set) var storeID = UUID()
     private(set) var fog: FogStore
     var live = LiveStatus()
+    /// The newest filtered fix, for "distance from here" (nil until a fix arrives while recording).
+    private(set) var lastFix: GeoPoint?
     var authorization: CLAuthorizationStatus = .notDetermined
     var photosAuthorized = PhotoMatcher.isAuthorized
     var healthConnected = UserDefaults.standard.bool(forKey: AppSettings.healthRequested)
@@ -222,6 +224,7 @@ final class AppModel {
             guard let smooth = filter.process(raw, accelerationVariance: q) else { continue }
             location.observe(filtered: smooth)
             recorder.ingest(smooth)
+            lastFix = smooth.point
             live.speed = max(0, smooth.speed)
             live.altitude = smooth.altitude
         }

@@ -248,6 +248,9 @@ final class TimelineUIState {
     var modeUndo: ModeChange?
     /// Visit/travel density over the map, beside the fog layer (issue #7).
     var showHeatmap = false
+    /// An item to expand once its day's items have loaded (opening a visit from the place screen).
+    /// `DayScene` consumes it: when `items` contains it, it calls `expand` and clears it.
+    var pendingExpandID: UUID?
     @ObservationIgnored private var cache: [UUID: (key: String, geometry: RouteGeometry)] = [:]
     /// What MapKit has shown it allows for pitch (see `PitchLimit`), and the last framing, to correct it once.
     @ObservationIgnored private var pitchLimit = PitchLimit()
@@ -362,6 +365,15 @@ final class TimelineUIState {
     func showPlace(_ place: Place?) {
         guard let place else { return }
         placeDetail = place
+    }
+
+    /// Closes the place screen and opens an item on its own day's timeline.
+    func showOnTimeline(_ item: TimelineItem) {
+        placeDetail = nil
+        tab = .timeline
+        pendingExpandID = item.id
+        let start = Calendar.current.startOfDay(for: item.startDate)
+        if start != day { day = start }
     }
 
     func fly(to point: GeoPoint, span: Double = 700) {
