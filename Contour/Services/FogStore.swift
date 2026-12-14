@@ -37,20 +37,24 @@ final class FogStore {
     var exploredArea: Double { FogGrid.exploredArea(cells) }
 
     func reveal(_ samples: [GeoSample]) {
+        // Worked on copies and assigned once: each change to an observed property notifies the views (and can
+        // copy the whole set), and a day of fixes clears thousands of cells.
+        var newCells = cells, newDates = firstSeen
         var changed = false
         for (key, date) in FogGrid.firstSeen(along: samples) {
-            if cells.insert(key).inserted {
-                firstSeen[key] = date
+            if newCells.insert(key).inserted {
+                newDates[key] = date
                 changed = true
-            } else if let first = firstSeen[key], date < first {
-                firstSeen[key] = date
+            } else if let first = newDates[key], date < first {
+                newDates[key] = date
                 changed = true
             }
         }
-        if changed {
-            version += 1
-            dirty = true
-        }
+        guard changed else { return }
+        cells = newCells
+        firstSeen = newDates
+        version += 1
+        dirty = true
     }
 
     func reset() {
