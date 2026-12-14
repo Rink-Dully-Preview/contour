@@ -19,6 +19,22 @@ struct ContourMapView: View {
         let coordinates: [CLLocationCoordinate2D]
     }
 
+    /// One measured or estimated stretch of a fully drawn route (issue #5). Its identity carries its parent's, so
+    /// a colour or dimming step makes it a new map element too (see `RouteLayer`).
+    private struct RunPiece: Identifiable {
+        let id: String
+        let coordinates: [CLLocationCoordinate2D]
+        let isEstimated: Bool
+    }
+
+    private static func pieces(_ g: RouteGeometry, id: String) -> [RunPiece] {
+        g.runs.enumerated().compactMap { index, run in
+            run.coordinates.count > 1
+                ? RunPiece(id: "\(id)-run\(index)", coordinates: run.coordinates, isEstimated: run.isEstimated)
+                : nil
+        }
+    }
+
     private var trips: [TimelineItem] { items.filter(\.isTrip) }
     private var visits: [TimelineItem] { items.filter(\.isVisit) }
     private var selectedTrip: TimelineItem? { trips.first { $0.id == ui.selectedID } }
@@ -32,10 +48,13 @@ struct ContourMapView: View {
                         .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
                 }
                 ForEach(routeLayers) { layer in
-                    route(for: layer.item)
+                    route(for: layer)
                 }
                 if let item = selectedTrip {
-                    selectedRoute(for: item)
+                    // Keyed by mode too, so a one-tap mode change redraws the line in its new colour.
+                    ForEach([SelectedLayer(item: item, id: "\(item.id.uuidString)-\(item.modeRaw)")]) { layer in
+                        selectedRoute(for: layer.item)
+                    }
                 }
                 ForEach(visits) { item in
                     Annotation(item.title, coordinate: item.coordinate, anchor: .center) {
@@ -110,7 +129,12 @@ struct ContourMapView: View {
         let step = Int((ui.routeColorAmount * 4).rounded())
         let dimmed = ui.selectedID != nil
         return trips.filter { $0.id != ui.selectedID }
-            .map { RouteLayer(item: $0, id: "\($0.id.uuidString)-\(step)-\(dimmed)") }
+            .map { RouteLayer(item: $0, id: "\($0.id.uuidString)-\(step)-\(dimmed)-\($0.modeRaw)") }
+    }
+
+    private struct SelectedLayer: Identifiable {
+        let item: TimelineItem
+        let id: String
     }
 
     private var selectedMode: TransportMode? {
@@ -134,37 +158,82 @@ struct ContourMapView: View {
 
     /// Every route is two strokes on the same smoothed curve. Zoomed out: a blue core on a darker blue rim.
     /// Zoomed in: the transport colour with a soft glow (see `colorAmount`).
+    /// Stretches estimated across a silence (issue #5) are only the core, dashed and a little dimmer, with no rim,
+    /// so a gap reads as estimated rather than recorded.
     @MapContentBuilder
-    private func route(for item: TimelineItem) -> some MapContent {
+    private func route(for layer: RouteLayer) -> some MapContent {
+        let item = layer.item
         let g = ui.geometry(for: item)
         let dimmed = ui.selectedID != nil
         let t = ui.routeColorAmount
         let core = Theme.routeBlue.mix(with: item.mode.color, by: t)
         let under = Theme.routeCasing.mix(with: item.mode.color, by: t)
         let underOpacity = (dimmed ? 0.3 : 1) * (0.9 + (0.22 - 0.9) * t)
-        MapPolyline(coordinates: g.display)
-            .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 3.5 * t))
-        MapPolyline(coordinates: g.display)
-            .stroke(core.opacity(dimmed ? 0.32 : 1), style: Self.core(width: 3 - 0.4 * t, mode: item.mode))
+        let coreOpacity = dimmed ? 0.32 : 1.0
+        let width = CGFloat(3 - 0.4 * t)
+        if g.hasEstimatedRuns {
+            ForEach(Self.pieces(g, id: layer.id)) { piece in
+                if piece.isEstimated {
+                    MapPolyline(coordinates: piece.coordinates)
+                        .stroke(core.opacity(coreOpacity * Self.estimatedOpacity), style: Self.estimated(width: width))
+                } else {
+                    MapPolyline(coordinates: piece.coordinates)
+                        .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 3.5 * t))
+                    MapPolyline(coordinates: piece.coordinates)
+                        .stroke(core.opacity(coreOpacity), style: Self.core(width: width, mode: item.mode))
+                }
+            }
+        } else {
+            MapPolyline(coordinates: g.display)
+                .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 3.5 * t))
+            MapPolyline(coordinates: g.display)
+                .stroke(core.opacity(coreOpacity), style: Self.core(width: width, mode: item.mode))
+        }
     }
 
     /// The selected trip on top of the others: its whole curve as a faint ghost, and the glow and core drawing in
     /// along it. Every step of the draw-in is a new map element, because MapKit does not reliably redraw a
     /// polyline whose coordinates change while its identity stays the same.
+    /// Once fully drawn, a route with estimated stretches is drawn run by run (estimated runs dashed, no glow).
     @MapContentBuilder
     private func selectedRoute(for item: TimelineItem) -> some MapContent {
         let g = ui.geometry(for: item)
         let step = min(Self.drawSteps, max(0, Int((ui.drawProgress * Double(Self.drawSteps)).rounded(.down))))
-        let drawn = step == 0 ? [] : [DrawStep(id: "\(item.id.uuidString)-\(step)",
-                                               coordinates: g.displayCoordinates(progress: Double(step) / Double(Self.drawSteps)))]
-        MapPolyline(coordinates: g.display)
-            .stroke(item.mode.color.opacity(0.18), style: Self.core(width: 4.5, mode: item.mode))
+        let byRuns = step == Self.drawSteps && g.hasEstimatedRuns
+        let drawn = step == 0 || byRuns ? [] : [DrawStep(id: "\(item.id.uuidString)-\(step)",
+                                                         coordinates: g.displayCoordinates(progress: Double(step) / Double(Self.drawSteps)))]
+        let pieces = byRuns ? Self.pieces(g, id: "\(item.id.uuidString)-\(step)-\(item.modeRaw)") : []
+        if !byRuns {
+            // The faint ghost of the whole curve while it draws in (it would fill an estimated gap's dashes).
+            MapPolyline(coordinates: g.display)
+                .stroke(item.mode.color.opacity(0.18), style: Self.core(width: 4.5, mode: item.mode))
+        }
         ForEach(drawn) { part in
             MapPolyline(coordinates: part.coordinates)
                 .stroke(item.mode.color.opacity(0.22), style: Self.glow(width: 15))
             MapPolyline(coordinates: part.coordinates)
                 .stroke(item.mode.color, style: Self.core(width: 4.5, mode: item.mode))
         }
+        ForEach(pieces) { piece in
+            if piece.isEstimated {
+                MapPolyline(coordinates: piece.coordinates)
+                    .stroke(item.mode.color.opacity(Self.estimatedOpacity), style: Self.estimated(width: 4))
+            } else {
+                MapPolyline(coordinates: piece.coordinates)
+                    .stroke(item.mode.color.opacity(0.22), style: Self.glow(width: 15))
+                MapPolyline(coordinates: piece.coordinates)
+                    .stroke(item.mode.color, style: Self.core(width: 4.5, mode: item.mode))
+            }
+        }
+    }
+
+    /// Estimated stretches: dashed, a little dimmer. Round caps lengthen each dash by the line width, so 2 on / 7
+    /// off reads as about 5 pt dashes with 4 pt gaps.
+    private static let estimatedDash: [CGFloat] = [2, 7]
+    private static let estimatedOpacity = 0.7
+
+    private static func estimated(width: CGFloat) -> StrokeStyle {
+        StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: estimatedDash)
     }
 
     private static func glow(width: CGFloat) -> StrokeStyle {
