@@ -79,9 +79,11 @@ within 60 m of a remembered route get a bounded prior for that mode (it fades wi
 forgotten in Settings); the same leg fixed to another mode counts against the old one. Undo restores the list.
 
 Transit lines (`TransitNetwork`, `TransitData`, issue #9): a bundled index of Greater Tokyo's rail, subway, monorail
-and tram lines (OpenStreetMap, built by `scripts/build_transit_index.py`). Fixes along a line's track add corridor
-evidence for rail, and a trip that follows one line end to end is named after it ("Train · Odakyu Line"); a silent
-leg between two stations of one line follows its track. Ambiguous corridors (shared or parallel tracks) get no name.
+and tram lines (153 lines, 210 KB; OpenStreetMap, built by `scripts/build_transit_index.py`, which folds each line's
+local/rapid/express relations into one and drops through services whose track real lines already cover). Fixes along a
+line's track add corridor evidence for rail, and a trip that follows one line is named after it ("Train · Tokyo Metro
+Ginza Line"); a silent leg between two stations of one line follows its track. Parallel tracks are told apart by the
+stations the ride stopped at; when that cannot settle it (shared track), the trip gets no name rather than a guess.
 
 ## Route lines (`Geo.smoothPath`)
 

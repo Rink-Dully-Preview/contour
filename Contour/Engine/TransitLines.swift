@@ -84,6 +84,66 @@ final class TransitNetwork: @unchecked Sendable {
 
     var isEmpty: Bool { lines.isEmpty }
 
+    /// Where a ride stood still for 15 s or more (Doppler speed under 0.8 m/s): stations it stopped at, or signals.
+    static func stops(in samples: [GeoSample]) -> [GeoPoint] {
+        var out: [GeoPoint] = []
+        var run: [GeoSample] = []
+        func close() {
+            if let f = run.first, let l = run.last, l.timestamp.timeIntervalSince(f.timestamp) >= 15 {
+                out.append(Geo.centroid(run.map(\.point)))
+            }
+            run = []
+        }
+        for s in samples {
+            if s.speed >= 0 && s.speed < 0.8 { run.append(s) } else { close() }
+        }
+        close()
+        return out
+    }
+
+    /// One name for several that mean the same line: the shortest, when its words appear in every other name
+    /// ("JR Chuo Line", "JR Chuo Rapid Line"); otherwise the words all of them share, in the shortest name's order
+    /// ("JR East Tokaido Line", "JR Tokaido Main Line" → "JR Tokaido Line"), when those still name a line rather
+    /// than just an operator. Nil when the names are different lines ("JR Yamanote Line", "JR Saikyo Line").
+    static func commonName(_ names: [String]) -> String? {
+        guard let shortest = names.min(by: { $0.count < $1.count }) else { return nil }
+        let sets = names.map(words)
+        let core = words(shortest)
+        if sets.allSatisfy({ $0.isSuperset(of: core) }) { return shortest }
+        let shared = sets.dropFirst().reduce(sets[0]) { $0.intersection($1) }
+        let kept = tokens(shortest).filter { shared.contains(normal($0)) }
+        guard kept.contains(where: { normal($0) == "line" }),
+              kept.contains(where: { !genericWords.contains(normal($0)) }) else { return nil }
+        return kept.joined(separator: " ")
+    }
+
+    /// Words that say who runs a line or what kind it is, not which line it is.
+    private static let genericWords: Set<String> = [
+        "jr", "east", "west", "central", "line", "main", "rapid", "local", "express", "tokyo", "metro", "subway",
+        "toei", "railway", "electric", "new", "section", "branch", "keio", "odakyu", "tokyu", "seibu", "tobu",
+        "keisei", "keikyu", "sotetsu", "tx", "monorail",
+    ]
+
+    private static func tokens(_ name: String) -> [String] {
+        let separators: Set<Character> = [" ", "-", "・", "&", "/"]
+        return name.split(whereSeparator: { separators.contains($0) }).map(String.init)
+    }
+
+    private static func normal(_ word: String) -> String {
+        let w = word.lowercased()
+        return w == "lines" ? "line" : w
+    }
+
+    private static func words(_ name: String) -> Set<String> {
+        Set(tokens(name).map(normal))
+    }
+
+    /// The lines a stored route name stands for: that name, or longer names containing its words.
+    private func lineIndices(named name: String) -> [Int] {
+        let core = Self.words(name)
+        return lines.indices.filter { lines[$0].name == name || Self.words(lines[$0].name).isSuperset(of: core) }
+    }
+
     // MARK: Tiles
 
     private static func cell(_ p: GeoPoint) -> (Int64, Int64) {
@@ -182,7 +242,9 @@ final class TransitNetwork: @unchecked Sendable {
     /// out) must run along one line, in its direction, with the ends near that line's stations. Bus: at least two
     /// of the route's stops near the path, in order, and the ends near stops. Nil when nothing fits well enough
     /// or two lines fit equally well (shared track), so a wrong name is never shown.
-    func match(points: [GeoPoint], mode: TransportMode, tolerance: Double = 40) -> TransitMatch? {
+    /// `stops` are where the ride stood still: a stop at a station only some of the fitting lines serve settles
+    /// parallel tracks (Yamanote against Saikyo at Harajuku, a local against a rapid).
+    func match(points: [GeoPoint], mode: TransportMode, tolerance: Double = 40, stops: [GeoPoint] = []) -> TransitMatch? {
         guard points.count >= 2, mode.isTransit else { return nil }
         let length = Geo.pathLength(points)
         guard length >= 300 else { return nil }
@@ -223,15 +285,26 @@ final class TransitNetwork: @unchecked Sendable {
         }
         let ranked = scored.sorted { $0.score > $1.score }
         guard let best = ranked.first, best.score >= 0.55 else { return nil }
-        if let second = ranked.dropFirst().first, lines[second.line].name != lines[best.line].name,
-           second.score >= best.score - 0.08 {
-            return nil
+        // Lines that fit about as well: one name, a name the others contain, or what the stops settle; else none.
+        var close = ranked.filter { $0.score >= best.score - 0.08 }
+        if Set(close.map { lines[$0.line].name }).count > 1 {
+            let atStations = stops.filter { stop in
+                close.contains { station(on: $0.line, near: stop, within: 200) != nil }
+            }
+            let served = close.filter { c in
+                atStations.allSatisfy { station(on: c.line, near: $0, within: 200) != nil }
+            }
+            if !served.isEmpty { close = served }
         }
-        let margin = ranked.dropFirst().first.map { best.score - $0.score } ?? best.score
-        let confidence = Stats.clamp(best.score * (0.75 + min(0.25, margin)), 0, 1)
-        let line = lines[best.line]
+        guard let name = Self.commonName(close.map { lines[$0.line].name }) else { return nil }
+        let chosen = close.first { lines[$0.line].name == name } ?? best
+        // How far ahead of the best line with another name it is.
+        let rival = ranked.first { Self.commonName([lines[$0.line].name, name]) == nil && !close.map(\.line).contains($0.line) }
+        let margin: Double = rival.map { chosen.score - $0.score } ?? chosen.score
+        let confidence = Stats.clamp(chosen.score * (0.75 + min(0.25, max(0, margin))), 0, 1)
+        let line = lines[chosen.line]
         return TransitMatch(lineID: line.id, name: line.ref.map { "\(line.name) \($0)" } ?? line.name,
-                            kind: line.kind, confidence: confidence, from: best.from?.name, to: best.to?.name)
+                            kind: line.kind, confidence: confidence, from: chosen.from?.name, to: chosen.to?.name)
     }
 
     /// The line a silent leg (no fixes between its ends) rode: the one line with stations near both ends.
@@ -244,9 +317,9 @@ final class TransitNetwork: @unchecked Sendable {
                   let to = station(on: line, near: b, within: within), from != to else { return nil }
             return (line, from, to)
         }
-        guard let first = candidates.first,
-              candidates.allSatisfy({ lines[$0.0].name == lines[first.0].name }) else { return nil }
-        let best = candidates.min { (na[$0.0]!.distance + nb[$0.0]!.distance) < (na[$1.0]!.distance + nb[$1.0]!.distance) }!
+        guard let name = Self.commonName(candidates.map { lines[$0.0].name }) else { return nil }
+        let named = candidates.filter { lines[$0.0].name == name }
+        let best = named.min { (na[$0.0]!.distance + nb[$0.0]!.distance) < (na[$1.0]!.distance + nb[$1.0]!.distance) }!
         let line = lines[best.0]
         return TransitMatch(lineID: line.id, name: line.name, kind: line.kind, confidence: 0.65,
                             from: best.1.name, to: best.2.name)
@@ -318,7 +391,7 @@ final class TransitNetwork: @unchecked Sendable {
         guard mode == .train || mode == .subway, points.count == accuracies.count else { return nil }
         let first = leadIn ? 1 : 0, last = points.count - (leadOut ? 2 : 1)
         guard last - first >= 1 else { return nil }
-        let candidates = lines.indices.filter { lines[$0].name == name && lines[$0].kind.isRail }
+        let candidates = lineIndices(named: name).filter { lines[$0].kind.isRail }
         var chosen: (line: Int, path: Int, along: [Double?], share: Double, offset: Double)?
         for li in candidates {
             var located: [Int: [Double?]] = [:], offsets: [Int: Double] = [:]
@@ -378,7 +451,7 @@ final class TransitNetwork: @unchecked Sendable {
 
     /// A silent rail leg drawn along the named line's track between its two ends, when both are near it.
     func track(from a: GeoPoint, to b: GeoPoint, line name: String, within: Double = 400) -> [GeoPoint]? {
-        for li in lines.indices where lines[li].name == name && lines[li].kind.isRail {
+        for li in lineIndices(named: name) where lines[li].kind.isRail {
             if let p = path(on: lines[li].id, from: a, to: b, within: within) { return p }
         }
         return nil

@@ -169,6 +169,56 @@ final class TransitLineTests: XCTestCase {
         XCTAssertNil(network.track(from: a, to: Geo.destination(from: b, distance: 2_000, bearing: 345), line: "Test Line"))
     }
 
+    /// Names that mean one line fold into the shortest; parallel tracks are told apart by where the ride stopped.
+    func testCommonNamesAndStopsSettleParallelTracks() {
+        XCTAssertEqual(TransitNetwork.commonName(["JR Chuo Line", "JR Chuo Rapid Line", "JR Chuo JC Section Line"]),
+                       "JR Chuo Line")
+        XCTAssertEqual(TransitNetwork.commonName(["Test Line", "Test & Branch Lines"]), "Test Line")
+        XCTAssertNil(TransitNetwork.commonName(["JR Yamanote Line", "JR Saikyo Line"]))
+        XCTAssertEqual(TransitNetwork.commonName(["JR East Tokaido Line", "JR Tokaido Main Line"]), "JR Tokaido Line")
+        // Sharing only the operator is not one line.
+        XCTAssertNil(TransitNetwork.commonName(["Tokyu Toyoko Line", "Tokyu Meguro Line"]))
+        XCTAssertNil(TransitNetwork.commonName(["Tokyo Metro Ginza Line", "Tokyo Metro Hanzomon Line"]))
+
+        // Two lines on tracks 12 m apart: the loop line stops at all five stations, the rapid line at three.
+        let loop = line(1, "Loop Line")
+        let rapid = TransitLine(id: 2, name: "Rapid Line", localName: nil, kind: .train,
+                                paths: line(2, "x", offset: 12).paths,
+                                stations: [loop.stations[0], loop.stations[2], loop.stations[4]])
+        let context = ClassifierContext(transit: TransitNetwork(lines: [loop, rapid]))
+        func ride(stoppingAt stops: [Double], seed: UInt64) -> SegmentDraft? {
+            var b = TrackBuilder(seed: seed, start: Date(timeIntervalSince1970: 1_800_000_000), baseAltitude: 20)
+            b.stay(at: loop.stations[0].point, minutes: 6, interval: 20)
+            b.travel(loop.paths[0], style: .train, stopsAt: stops)
+            b.stay(at: loop.stations[4].point, minutes: 6, interval: 20)
+            return TimelineSegmenter.segment(b.samples, context: context).first { $0.kind == .trip }
+        }
+        // It stopped where only the loop line stops: the loop line.
+        XCTAssertEqual(ride(stoppingAt: [0.25, 0.5, 0.75], seed: 21)?.routeName, "Loop Line")
+        // It stopped only where both stop: no way to tell, so no name.
+        let unsure = ride(stoppingAt: [0.5], seed: 22)
+        XCTAssertNotNil(unsure)
+        XCTAssertNil(unsure?.routeName)
+    }
+
+    /// The bundled index names a ride on a public line it covers (Tokyo Metro Ginza Line, Shibuya–Asakusa).
+    func testBundledNetworkNamesARide() throws {
+        let network = TransitNetwork.bundled
+        try XCTSkipIf(network.isEmpty, "TransitData not generated")
+        let ginza = try XCTUnwrap(network.lines.first { $0.name == "Tokyo Metro Ginza Line" })
+        let path = try XCTUnwrap(ginza.paths.max { Geo.pathLength($0) < Geo.pathLength($1) })
+        let cum = Geo.cumulativeDistances(path)
+        let stretch = stride(from: 0.2, through: 0.8, by: 0.01).compactMap { Geo.point(along: path, cumulative: cum, at: $0) }
+        var b = TrackBuilder(seed: 31, start: Date(timeIntervalSince1970: 1_800_000_000), baseAltitude: 20)
+        b.stay(at: stretch[0], minutes: 6, interval: 20)
+        b.travel(stretch, style: .train, stopsAt: [0.3, 0.6])
+        b.stay(at: stretch[stretch.count - 1], minutes: 6, interval: 20)
+        let drafts = TimelineSegmenter.segment(b.samples, context: ClassifierContext(transit: network))
+        let trip = drafts.first { $0.kind == .trip }
+        XCTAssertEqual(trip?.routeName, "Tokyo Metro Ginza Line", TraceReplay.describe(drafts))
+        XCTAssertEqual(trip?.mode, .subway, TraceReplay.describe(drafts))
+    }
+
     func testBundledNetworkLoads() {
         let network = TransitNetwork.bundled
         // Empty until scripts/build_transit_index.py has run; then every line has track and a name.

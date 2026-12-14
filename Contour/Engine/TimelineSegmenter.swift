@@ -118,7 +118,7 @@ enum TimelineSegmenter {
             if let o = d.leadOut { points.append(o) }
             let found = d.samples.isEmpty
                 ? d.leadIn.flatMap { a in d.leadOut.flatMap { b in network.match(silentFrom: a, to: b) } }
-                : network.match(points: points, mode: d.mode)
+                : network.match(points: points, mode: d.mode, stops: TransitNetwork.stops(in: d.samples))
             guard let match = found, match.confidence >= threshold else { return d }
             var named = d
             named.routeName = match.name
