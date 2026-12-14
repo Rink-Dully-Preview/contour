@@ -31,7 +31,7 @@ final class RouteMemoryStore {
         if let lead = item.leadIn { path.insert(lead, at: 0) }
         if let out = item.leadOut { path.append(out) }
         let before = all().map(\.entry)
-        // "Seijo → Shinjuku": the places at either end, when they have names.
+        // "Shibuya → Shinjuku": the places at either end, when they have names.
         let (previous, next) = context.neighbours(of: item)
         let ends = [previous, next].map { $0?.isVisit == true ? $0?.place?.name : nil }
         let named = ends.compactMap { $0 }.count == 2 ? "\(ends[0]!) → \(ends[1]!)" : nil

@@ -3,7 +3,7 @@ import XCTest
 
 /// Issue #9: naming the line a transit trip rode from a bundled corridor, never with a wrong name.
 final class TransitLineTests: XCTestCase {
-    private let west = GeoPoint(35.6500, 139.6000)
+    private let west = GeoPoint(35.6812, 139.7671) // Tokyo Station
     private var east: GeoPoint { Geo.destination(from: west, distance: 6_000, bearing: 75) }
 
     /// A gently curving line from `west` to `east` with stations every 1.5 km.

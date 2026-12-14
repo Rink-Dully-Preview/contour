@@ -20,7 +20,7 @@ final class LearnedRoute {
     var hitCount: Int = 1
     var createdAt: Date = Date()
     var lastUsed: Date = Date()
-    /// "Seijo → Shinjuku": the place names at the ends when they were known.
+    /// "Shibuya → Shinjuku": the place names at the ends when they were known.
     var label: String?
 
     init(entry: RouteMemoryEntry) {
