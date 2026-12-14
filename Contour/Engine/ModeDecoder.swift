@@ -206,6 +206,18 @@ enum ModeDecoder {
             }
         }
         let prior = context.routePrior
+        // Whether each fix runs along a rail track, worked out once per fix: route windows overlap heavily.
+        var nearRail = [Int8](repeating: -1, count: samples.count)
+        func railShare(_ low: Int, _ high: Int, _ network: TransitNetwork) -> Double {
+            let step = max(1, (high - low + 1) / 40)
+            var on = 0, n = 0
+            for i in stride(from: low, through: high, by: step) {
+                if nearRail[i] < 0 { nearRail[i] = network.isNearRail(samples[i].point, within: 30) ? 1 : 0 }
+                on += Int(nearRail[i])
+                n += 1
+            }
+            return n > 0 ? Double(on) / Double(n) : 0
+        }
         var frames: [Frame] = []
         var start = 0, routeLow = 0, routeHigh = 0
         let last = samples.count - 1
@@ -257,7 +269,7 @@ enum ModeDecoder {
                     if rail <= 0.35 { confidenceLimit = 0.35 }
                 }
                 if let transit = context.transit, !transit.isEmpty {
-                    let share = transit.corridorShare(Array(samples[routeLow...routeHigh].map(\.point)), within: 30)
+                    let share = railShare(routeLow, routeHigh, transit)
                     applyCorridor(&evidence, share: share, speed: local.p85Speed)
                 }
                 score = evidence

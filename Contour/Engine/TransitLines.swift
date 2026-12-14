@@ -56,12 +56,15 @@ final class TransitNetwork: @unchecked Sendable {
         /// Which of the line's paths, and the index of `a` in it.
         var path = 0
         var index = 0
+        var isRail = true
     }
 
     private static let tile = 500.0
     private var segments: [Segment] = []
     private var segmentTiles: [Int64: [Int]] = [:]
     private var stationTiles: [Int64: [(line: Int, station: Int)]] = [:]
+    /// Rail stations by tile, for the nearest-station distance (asked for many fixes).
+    private var railStations: [Int64: [GeoPoint]] = [:]
     /// Metres along each path of each line, by vertex.
     private var cumulative: [[[Double]]] = []
 
@@ -72,12 +75,14 @@ final class TransitNetwork: @unchecked Sendable {
             for (pi, path) in line.paths.enumerated() where path.count >= 2 {
                 for k in 1..<path.count {
                     let index = segments.count
-                    segments.append(Segment(line: li, a: path[k - 1], b: path[k], path: pi, index: k - 1))
+                    segments.append(Segment(line: li, a: path[k - 1], b: path[k], path: pi, index: k - 1,
+                                            isRail: line.kind.isRail))
                     for key in Self.tiles(covering: path[k - 1], path[k]) { segmentTiles[key, default: []].append(index) }
                 }
             }
             for (si, s) in line.stations.enumerated() {
                 stationTiles[Self.key(s.point), default: []].append((li, si))
+                if line.kind.isRail { railStations[Self.key(s.point), default: []].append(s.point) }
             }
         }
     }
@@ -203,14 +208,26 @@ final class TransitNetwork: @unchecked Sendable {
 
     /// Metres to the nearest rail station, when one is within 2 km.
     func stationDistance(_ p: GeoPoint) -> Double? {
-        var best: Double?
-        for key in Self.neighbourhood(p, radius: 2_000) {
-            for (li, si) in stationTiles[key] ?? [] where lines[li].kind.isRail {
-                let d = Geo.distance(lines[li].stations[si].point, p)
-                if d < (best ?? .infinity) { best = d }
+        // Rings of tiles outward; a station in ring r is at least (r - 1) tiles away, so the search stops as soon
+        // as the nearest one found is closer than that.
+        let c = Self.cell(p)
+        let kx = Geo.metersPerDegreeLongitude(at: p.latitude), ky = Geo.metersPerDegreeLatitude
+        var best = Double.infinity
+        for r in Int64(0)...Int64(4) {
+            let inner: Double = Double(max(0, r - 1)) * Self.tile
+            if r >= 2 && best <= inner * inner { break }
+            for dy in -r...r {
+                for dx in -r...r where max(abs(dy), abs(dx)) == r {
+                    guard let points = railStations[Self.key((c.0 + dy, c.1 + dx))] else { continue }
+                    for q in points {
+                        let x: Double = (q.longitude - p.longitude) * kx, y: Double = (q.latitude - p.latitude) * ky
+                        best = min(best, x * x + y * y)
+                    }
+                }
             }
         }
-        return best.flatMap { $0 <= 2_000 ? $0 : nil }
+        let d = best.squareRoot()
+        return d <= 2_000 ? d : nil
     }
 
     /// The station of `line` nearest to `p`, within `within` metres.
@@ -232,8 +249,30 @@ final class TransitNetwork: @unchecked Sendable {
         guard !points.isEmpty, !segments.isEmpty else { return 0 }
         let step = max(1, points.count / 40)
         let picks = stride(from: 0, to: points.count, by: step).map { points[$0] }
-        let on = picks.filter { !linesNear($0, within: within, rail: true).isEmpty }.count
+        let on = picks.filter { isNearRail($0, within: within) }.count
         return Double(on) / Double(picks.count)
+    }
+
+    /// Whether any rail track runs within `radius` metres (at most 500) of `p`. The cheap test behind corridor
+    /// evidence: it stops at the first segment in reach and needs no bearings.
+    func isNearRail(_ p: GeoPoint, within radius: Double) -> Bool {
+        let kx = Geo.metersPerDegreeLongitude(at: p.latitude), ky = Geo.metersPerDegreeLatitude
+        let limit = radius * radius
+        for key in Self.neighbourhood(p, radius: radius) {
+            guard let list = segmentTiles[key] else { continue }
+            for index in list {
+                let seg = segments[index]
+                guard seg.isRail else { continue }
+                let ax: Double = (seg.a.longitude - p.longitude) * kx, ay: Double = (seg.a.latitude - p.latitude) * ky
+                let dx: Double = (seg.b.longitude - p.longitude) * kx - ax
+                let dy: Double = (seg.b.latitude - p.latitude) * ky - ay
+                let length: Double = dx * dx + dy * dy
+                let t: Double = length > 0 ? min(1, max(0, -(ax * dx + ay * dy) / length)) : 0
+                let x: Double = ax + t * dx, y: Double = ay + t * dy
+                if x * x + y * y <= limit { return true }
+            }
+        }
+        return false
     }
 
     // MARK: Matching a trip to a line (issue #9)

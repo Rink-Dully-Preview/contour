@@ -219,6 +219,25 @@ final class TransitLineTests: XCTestCase {
         XCTAssertEqual(trip?.mode, .subway, TraceReplay.describe(drafts))
     }
 
+    /// The rail index must stay cheap: the live recorder re-segments its tail every 45 s with it. A demo day with
+    /// the bundled network may take at most three times as long as without (it took nine before fixes were cached).
+    func testBundledNetworkKeepsSegmentingCheap() throws {
+        let network = TransitNetwork.bundled
+        try XCTSkipIf(network.isEmpty, "TransitData not generated")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let samples = DemoScenario.cityDay(on: calendar.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)),
+                                           calendar: calendar)
+        func seconds(_ context: ClassifierContext) -> Double {
+            let start = Date()
+            _ = TimelineSegmenter.segment(samples, context: context)
+            return Date().timeIntervalSince(start)
+        }
+        _ = seconds(ClassifierContext())  // warm up
+        let plain = seconds(ClassifierContext()), bundled = seconds(ClassifierContext(transit: network))
+        XCTAssertLessThan(bundled, 3 * plain + 0.2, "plain \(plain) s, bundled \(bundled) s")
+    }
+
     func testBundledNetworkLoads() {
         let network = TransitNetwork.bundled
         // Empty until scripts/build_transit_index.py has run; then every line has track and a name.
