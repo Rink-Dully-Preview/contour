@@ -57,15 +57,6 @@ jobs:
           name: build-log
           path: build.log
           if-no-files-found: ignore
-      - name: Screenshots of the demo data
-        run: bash scripts/screenshots.sh build/Build/Products/Debug-iphonesimulator/Contour.app shots
-      - name: Upload screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: screenshots
-          path: shots
-          if-no-files-found: ignore
       - name: Build for iPhone (unsigned, for Sideloadly)
         run: |
           set -o pipefail
@@ -82,12 +73,25 @@ jobs:
         with:
           name: Contour-ipa
           path: Contour.ipa
+      - name: Screenshots of the demo data
+        # A stuck simulator must not hold back the install file and the project package.
+        timeout-minutes: ${{ inputs.macos == 'macos-15-intel' && 45 || 20 }}
+        run: bash scripts/screenshots.sh build/Build/Products/Debug-iphonesimulator/Contour.app shots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore
       - name: Package the project
+        if: always()
         run: |
           rm -rf build shots build.log build-device ipa Contour.ipa device.log
           cd .. && ditto -c -k --keepParent "$(basename "$GITHUB_WORKSPACE")" Contour-Xcode-project.zip
           mv Contour-Xcode-project.zip "$GITHUB_WORKSPACE/"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: Contour-Xcode-project
           path: Contour-Xcode-project.zip
