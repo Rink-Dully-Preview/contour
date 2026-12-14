@@ -60,23 +60,30 @@ struct RouteGeometry {
         center = item.center
         radius = item.radius
         var pts: [GeoPoint] = [], alts: [Double] = [], spds: [Double] = [], ts: [Date] = []
+        var raw: [Double] = [], accs: [Double] = []
         let samples = item.sortedSamples
         if item.isTrip, let lead = item.leadIn {
             pts.append(lead)
             alts.append(samples.first?.altitude ?? 0)
             spds.append(0)
+            raw.append(samples.first?.speed ?? -1)
+            accs.append(10)
             ts.append(item.startDate)
         }
         for s in samples {
             pts.append(s.point)
             alts.append(s.altitude)
             spds.append(max(0, s.speed))
+            raw.append(s.speed)
+            accs.append(s.horizontalAccuracy)
             ts.append(s.timestamp)
         }
         if item.isTrip, let out = item.leadOut {
             pts.append(out)
             alts.append(alts.last ?? 0)
             spds.append(0)
+            raw.append(samples.last?.speed ?? -1)
+            accs.append(10)
             ts.append(item.endDate)
         }
         if pts.isEmpty { pts = [item.center]; alts = [0]; spds = [0]; ts = [item.startDate] }
@@ -107,7 +114,10 @@ struct RouteGeometry {
                                           allEstimated: samples.isEmpty)
             for run in runs {
                 let piece = Array(pts[run.range])
-                let drawn = run.isEstimated ? piece : Geo.smoothPath(piece, tolerance: 3, spacing: 8)
+                // Speed-aware: slow, vague stretches are smoothed much more than a train's (issue #5).
+                let drawn = run.isEstimated ? piece
+                    : Geo.smoothPath(piece, speeds: Array(raw[run.range]), accuracies: Array(accs[run.range]),
+                                     times: Array(ts[run.range]), tolerance: 3, spacing: 8)
                 built.append(Run(coordinates: drawn.map(coordinate), isEstimated: run.isEstimated))
                 curve += curve.last == drawn.first ? Array(drawn.dropFirst()) : drawn
             }
