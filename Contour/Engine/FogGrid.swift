@@ -49,40 +49,62 @@ enum FogGrid {
 
     /// Cells cleared by moving along these fixes. Flights and long silent gaps clear nothing.
     static func reveal(along samples: [GeoSample], radius: Double = revealRadius) -> Set<UInt64> {
-        var cells = Set<UInt64>()
-        guard let first = samples.first else { return cells }
-        func mark(_ p: GeoPoint) {
-            cells.insert(key(for: p))
-            for bearing in stride(from: 0.0, to: 360.0, by: 45.0) {
-                cells.insert(key(for: Geo.destination(from: p, distance: radius, bearing: bearing)))
-            }
+        Set(firstSeen(along: samples, radius: radius).keys)
+    }
+
+    static func firstSeen(along samples: [GeoSample], radius: Double = revealRadius) -> [UInt64: Date] {
+        var cells: [UInt64: Date] = [:]
+        func record(_ key: UInt64, at timestamp: Date) {
+            if let previous = cells[key], previous <= timestamp { return }
+            cells[key] = timestamp
         }
-        if first.horizontalAccuracy <= 100 { mark(first.point) }
-        for i in 1..<max(1, samples.count) {
-            let a = samples[i - 1], b = samples[i]
-            guard b.horizontalAccuracy <= 100 else { continue }
-            let dt = b.timestamp.timeIntervalSince(a.timestamp)
-            let d = Geo.distance(a, b)
-            if dt <= 0 || dt > 180 || d > 2_000 || d / max(dt, 1) > 60 {
-                mark(b.point)
-                continue
+        trace(along: samples) { point, date in
+            record(key(for: point), at: date)
+            if radius > 0 {
+                for bearing in stride(from: 0.0, to: 360.0, by: 45.0) {
+                    record(key(for: Geo.destination(from: point, distance: radius, bearing: bearing)), at: date)
+                }
             }
-            let steps = max(1, Int((d / 15).rounded(.up)))
-            for s in 1...steps { mark(Geo.interpolate(a.point, b.point, Double(s) / Double(steps))) }
         }
         return cells
+    }
+
+    /// Interpolate only between close, trustworthy fixes. A sparse point still counts on its own.
+    static func trace(along samples: [GeoSample], mark: (GeoPoint, Date) -> Void) {
+        guard let first = samples.first else { return }
+        if first.horizontalAccuracy <= 100 { mark(first.point, first.timestamp) }
+        for (a, b) in zip(samples, samples.dropFirst()) {
+            guard b.horizontalAccuracy <= 100 else { continue }
+            let duration = b.timestamp.timeIntervalSince(a.timestamp)
+            let distance = Geo.distance(a, b)
+            guard a.horizontalAccuracy <= 100, duration > 0, duration <= 180,
+                  distance <= 2_000, distance / max(duration, 1) <= 60 else {
+                mark(b.point, b.timestamp)
+                continue
+            }
+            let steps = max(1, Int((distance / 15).rounded(.up)))
+            for step in 1...steps {
+                let fraction = Double(step) / Double(steps)
+                mark(Geo.interpolate(a.point, b.point, fraction), a.timestamp.addingTimeInterval(duration * fraction))
+            }
+        }
+    }
+
+    static func parent(of key: UInt64, at target: Int) -> UInt64 {
+        let c = coordinates(of: key)
+        let shift = zoom - target
+        return self.key(x: c.x >> shift, y: c.y >> shift)
+    }
+
+    static func center(of key: UInt64, zoom: Int = zoom) -> GeoPoint {
+        let c = coordinates(of: key)
+        return bounds(x: c.x, y: c.y, zoom: zoom).center
     }
 
     /// Parent cells at a coarser zoom (for drawing the fog when zoomed out).
     static func aggregate(_ keys: Set<UInt64>, toZoom target: Int) -> Set<UInt64> {
         guard target < zoom else { return keys }
-        let shift = zoom - target
-        var out = Set<UInt64>()
-        for k in keys {
-            let c = coordinates(of: k)
-            out.insert(key(x: c.x >> shift, y: c.y >> shift))
-        }
-        return out
+        return Set(keys.map { parent(of: $0, at: target) })
     }
 
     /// The zoom at which roughly `cellsAcross` cells span the visible width.
@@ -183,5 +205,56 @@ enum RegionAreaCatalog {
 
     static func area(for name: String) -> Double? {
         squareKilometers[normalize(name)].map { $0 * 1_000_000 }
+    }
+}
+
+/// The original file contains native-endian 64-bit keys. Version 1 uses a sentinel, version,
+/// and little-endian (key, first-seen seconds since 2001) pairs. NaN marks an undated legacy cell.
+enum FogCellFile {
+    private static let sentinel = UInt64.max
+    private static let version: UInt64 = 1
+
+    struct Contents {
+        var cells = Set<UInt64>()
+        var firstSeen: [UInt64: Date] = [:]
+    }
+
+    static func decode(_ data: Data) -> Contents? {
+        data.withUnsafeBytes { raw in
+            guard raw.count.isMultiple(of: 8) else { return nil }
+            var contents = Contents()
+            guard raw.count >= 8 else { return contents }
+            func word(at offset: Int) -> UInt64 {
+                raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+            }
+            if word(at: 0) == sentinel {
+                guard raw.count >= 16, (raw.count - 16).isMultiple(of: 16),
+                      UInt64(littleEndian: word(at: 8)) == version else { return nil }
+                for offset in stride(from: 16, to: raw.count, by: 16) {
+                    let key = UInt64(littleEndian: word(at: offset))
+                    let seconds = Double(bitPattern: UInt64(littleEndian: word(at: offset + 8)))
+                    contents.cells.insert(key)
+                    if seconds.isFinite { contents.firstSeen[key] = Date(timeIntervalSinceReferenceDate: seconds) }
+                }
+            } else {
+                for offset in stride(from: 0, to: raw.count, by: 8) { contents.cells.insert(word(at: offset)) }
+            }
+            return contents
+        }
+    }
+
+    static func encode(cells: Set<UInt64>, firstSeen: [UInt64: Date]) -> Data {
+        var data = Data(capacity: 16 + cells.count * 16)
+        func append(_ word: UInt64) {
+            var encoded = word.littleEndian
+            withUnsafeBytes(of: &encoded) { data.append(contentsOf: $0) }
+        }
+        append(sentinel)
+        append(version)
+        for key in cells {
+            append(key)
+            append((firstSeen[key]?.timeIntervalSinceReferenceDate ?? .nan).bitPattern)
+        }
+        return data
     }
 }

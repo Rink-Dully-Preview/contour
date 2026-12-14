@@ -10,22 +10,17 @@ import Observation
 @MainActor
 @Observable
 final class FogStore {
-    struct LocalityStat: Identifiable, Equatable {
-        var name: String
-        var exploredArea: Double
-        var totalArea: Double?
-        var isApproximate: Bool
-        var id: String { name }
-        var fraction: Double? { totalArea.map { $0 > 0 ? min(1, exploredArea / $0) : 0 } }
-    }
-
-    static let localityZoom = 16
+    static let localityZoom = ExploreStats.localityZoom
 
     private(set) var cells = Set<UInt64>()
     /// Bumped whenever cells change, so the map redraws the fog.
     private(set) var version = 0
+    private(set) var firstSeen: [UInt64: Date] = [:]
+    private(set) var heatmap = HeatmapIndex()
+    var selectedHeatmapCell: HeatmapCell?
     private(set) var localities: [UInt64: String] = [:]
     private(set) var areaEstimates: [String: Double] = [:]
+    private(set) var regions: [UInt64: ExploreRegion] = [:]
     private let directory: URL?
     @ObservationIgnored private var dirty = false
     @ObservationIgnored private var resolving = false
@@ -42,9 +37,17 @@ final class FogStore {
     var exploredArea: Double { FogGrid.exploredArea(cells) }
 
     func reveal(_ samples: [GeoSample]) {
-        let before = cells.count
-        cells.formUnion(FogGrid.reveal(along: samples))
-        if cells.count != before {
+        var changed = false
+        for (key, date) in FogGrid.firstSeen(along: samples) {
+            if cells.insert(key).inserted {
+                firstSeen[key] = date
+                changed = true
+            } else if let first = firstSeen[key], date < first {
+                firstSeen[key] = date
+                changed = true
+            }
+        }
+        if changed {
             version += 1
             dirty = true
         }
@@ -52,10 +55,38 @@ final class FogStore {
 
     func reset() {
         cells = []
+        firstSeen = [:]
         localities = [:]
+        areaEstimates = [:]
+        regions = [:]
+        heatmap = HeatmapIndex()
+        selectedHeatmapCell = nil
         version += 1
         dirty = true
         save()
+    }
+
+    func setHeatmap(_ index: HeatmapIndex) {
+        heatmap = index
+    }
+
+    func heatmapCells(in region: MKCoordinateRegion?) -> [HeatmapCell] {
+        guard let region else { return [] }
+        let latitudeRadius = region.span.latitudeDelta / 2
+        let longitudeRadius = region.span.longitudeDelta / 2
+        return heatmap.visible(in: GeoBounds(minLatitude: region.center.latitude - latitudeRadius,
+                                             maxLatitude: region.center.latitude + latitudeRadius,
+                                             minLongitude: region.center.longitude - longitudeRadius,
+                                             maxLongitude: region.center.longitude + longitudeRadius))
+    }
+
+    func selectHeatmapCell(at point: GeoPoint, in region: MKCoordinateRegion?) -> Bool {
+        let cells = heatmapCells(in: region)
+        guard let zoom = cells.first?.zoom else { return false }
+        let key = FogGrid.key(for: point, zoom: zoom)
+        guard let cell = cells.first(where: { $0.key == key }) else { return false }
+        selectedHeatmapCell = cell
+        return true
     }
 
     /// Cleared rectangles inside a region, merged at a zoom that suits the region's size.
@@ -75,25 +106,8 @@ final class FogStore {
 
     func setLocality(_ name: String, forTileOf point: GeoPoint) {
         localities[FogGrid.key(for: point, zoom: Self.localityZoom)] = name
+        version += 1
         dirty = true
-    }
-
-    func localityStats() -> [LocalityStat] {
-        var explored: [String: Double] = [:]
-        let shift = FogGrid.zoom - Self.localityZoom
-        for k in cells {
-            let c = FogGrid.coordinates(of: k)
-            let parent = FogGrid.key(x: c.x >> shift, y: c.y >> shift)
-            guard let name = localities[parent] else { continue }
-            explored[name, default: 0] += FogGrid.area(x: c.x, y: c.y)
-        }
-        return explored.map { name, area in
-            if let known = RegionAreaCatalog.area(for: name) {
-                return LocalityStat(name: name, exploredArea: area, totalArea: known, isApproximate: false)
-            }
-            return LocalityStat(name: name, exploredArea: area, totalArea: areaEstimates[name], isApproximate: true)
-        }
-        .sorted { ($0.fraction ?? 0, $0.exploredArea) > ($1.fraction ?? 0, $1.exploredArea) }
     }
 
     /// Reverse-geocodes a few unknown tiles (Apple's geocoder is rate limited, so this goes slowly over time).
@@ -108,6 +122,7 @@ final class FogStore {
             parents.insert(FogGrid.key(x: c.x >> shift, y: c.y >> shift))
         }
         let unknown = parents.filter { localities[$0] == nil }.prefix(limit)
+        guard !unknown.isEmpty else { return }
         let geocoder = CLGeocoder()
         for parent in unknown {
             let c = FogGrid.coordinates(of: parent)
@@ -116,6 +131,8 @@ final class FogStore {
             guard let mark = try? await geocoder.reverseGeocodeLocation(location).first else { continue }
             if let name = mark.locality ?? mark.subAdministrativeArea ?? mark.administrativeArea {
                 localities[parent] = name
+                regions[parent] = ExploreRegion(administrativeArea: mark.administrativeArea,
+                                                countryCode: mark.isoCountryCode)
                 dirty = true
                 if RegionAreaCatalog.area(for: name) == nil && areaEstimates[name] == nil {
                     areaEstimates[name] = await estimateArea(of: name, region: mark.administrativeArea)
@@ -148,37 +165,35 @@ final class FogStore {
     private struct LocalityFile: Codable {
         var tiles: [String: String]
         var areas: [String: Double]
+        var regions: [UInt64: ExploreRegion]?
     }
 
     func load() {
         guard let url = cellsURL, let data = try? Data(contentsOf: url) else { return }
-        var set = Set<UInt64>()
-        set.reserveCapacity(data.count / 8)
-        data.withUnsafeBytes { raw in
-            let n = raw.count / 8
-            for i in 0..<n { set.insert(raw.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self)) }
-        }
-        cells = set
+        guard let file = FogCellFile.decode(data) else { return }
+        cells = file.cells
+        firstSeen = file.firstSeen
         if let lurl = localitiesURL, let ldata = try? Data(contentsOf: lurl),
            let file = try? JSONDecoder().decode(LocalityFile.self, from: ldata) {
             localities = Dictionary(uniqueKeysWithValues: file.tiles.compactMap { k, v in UInt64(k).map { ($0, v) } })
             areaEstimates = file.areas
+            regions = file.regions ?? [:]
         }
         version += 1
     }
 
     func save() {
         guard dirty, let dir = directory, let url = cellsURL, let lurl = localitiesURL else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var data = Data(capacity: cells.count * 8)
-        for k in cells {
-            var v = k
-            withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = LocalityFile(tiles: Dictionary(uniqueKeysWithValues: localities.map { (String($0.key), $0.value) }),
+                                    areas: areaEstimates, regions: regions)
+            try JSONEncoder().encode(file).write(to: lurl, options: .atomic)
+            let data = FogCellFile.encode(cells: cells, firstSeen: firstSeen)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            dirty = false
+        } catch {
+            // Keep dirty so the next lifecycle save retries.
         }
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        let file = LocalityFile(tiles: Dictionary(uniqueKeysWithValues: localities.map { (String($0.key), $0.value) }),
-                                areas: areaEstimates)
-        if let encoded = try? JSONEncoder().encode(file) { try? encoded.write(to: lurl, options: .atomic) }
-        dirty = false
     }
 }

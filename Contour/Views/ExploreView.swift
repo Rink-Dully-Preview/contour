@@ -1,108 +1,198 @@
+import SwiftData
 import SwiftUI
 
-/// Fog of World: toggle the layer, see how much is cleared, and "% explored" per ward or city.
 struct ExploreView: View {
+    private struct Request: Hashable {
+        let store: UUID
+        let fogVersion: Int
+        let day: Date
+        let revision: Int
+    }
+
+    private struct TimelineCache {
+        let store: UUID
+        let revision: Int
+        let calendar: Calendar
+        let localities: [UInt64: String]
+        let timeline: ExploreTimeline
+        let home: GeoPoint?
+    }
+
+    struct Selection: Equatable {
+        let title: String
+        let records: ExploreRecords
+        let firstSeen: Date?
+    }
+
     @Bindable var ui: TimelineUIState
     let isFull: Bool
     @Environment(AppModel.self) private var model
+    @Environment(\.modelContext) private var context
+    @State private var report = ExploreReport()
+    @State private var timelineCache: TimelineCache?
+    @State private var selected: Selection?
+    @State private var openedFact: ExploreFact?
+    @State private var factDay: Date?
+    @State private var unlocked: Set<ExploreBadge> = []
+    @State private var celebration = 0
+    @State private var revision = 0
+    @State private var today = Date()
 
     var body: some View {
-        let fog = model.fog
-        let stats = fog.localityStats()
+        let calendar = Calendar.current
+        let request = Request(store: model.storeID, fogVersion: model.fog.version,
+                              day: calendar.startOfDay(for: today), revision: revision)
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        InstrumentLabel(text: "Fog of world")
-                        Text("The map clears wherever you have been.")
-                            .font(Theme.sans(13))
-                            .foregroundStyle(Theme.secondary)
-                    }
-                    Spacer()
-                    Toggle("Fog layer", isOn: $ui.showFog)
-                        .labelsHidden()
-                        .tint(Color(hex: 0x38BDF8))
+            VStack(alignment: .leading, spacing: 14) {
+                ExploreProgress(report: report)
+                ExploreLayers(showFog: $ui.showFog, showHeatmap: $ui.showHeatmap)
+                if let openedFact {
+                    ExploreFactCard(fact: openedFact, fly: selectCell)
                 }
-                HStack(spacing: 0) {
-                    figure("Explored", Ticker(value: fog.exploredArea / 1_000_000, format: { String(format: "%.2f km²", $0) },
-                                              font: Theme.num(18, .semibold)))
-                    figure("Cells", Ticker(value: Double(fog.cells.count), format: Fmt.integer, font: Theme.num(18, .semibold)))
-                    figure("Districts", Ticker(value: Double(stats.count), format: Fmt.integer, font: Theme.num(18, .semibold)))
+                ExploreMilestones(badges: report.badges, celebrating: unlocked)
+                ExploreDistricts(districts: report.districts, select: selectDistrict)
+                if !report.recentCells.isEmpty {
+                    ExploreRecent(cells: report.recentCells, dates: model.fog.firstSeen, select: selectCell)
                 }
-                InstrumentLabel(text: "By ward / city")
-                VStack(spacing: 0) {
-                    let largest = stats.compactMap(\.fraction).max() ?? 0
-                    ForEach(stats) { stat in
-                        LocalityRow(stat: stat, largestFraction: largest)
-                        Hairline()
-                    }
-                }
-                if stats.isEmpty {
-                    Text("Districts appear once Contour has looked up where your explored cells are. This happens slowly in the background.")
-                        .font(Theme.sans(13))
-                        .foregroundStyle(Theme.secondary)
-                }
-                Text("Cells are about 60 m across. Ward areas for Tokyo's 23 wards are built in; other areas are estimated (≈).")
-                    .font(Theme.num(10))
-                    .foregroundStyle(Theme.tertiary)
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 40)
         }
+        .background(Theme.sheet)
         .scrollDisabled(!isFull)
         .scrollIndicators(.hidden)
-        .task {
-            if !model.isDemo { await fog.resolveLocalities() }
-        }
-    }
-
-    private func figure<V: View>(_ label: String, _ value: V) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            InstrumentLabel(text: label)
-            value
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct LocalityRow: View {
-    let stat: FogStore.LocalityStat
-    /// Bars are relative to the most explored district, so small shares stay readable; the number is absolute.
-    let largestFraction: Double
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(stat.name).font(Theme.sans(15, .semibold))
-                Spacer()
-                if let f = stat.fraction {
-                    Ticker(value: f * 100, format: { (stat.isApproximate ? "≈" : "") + String(format: "%.2f%%", $0) },
-                           font: Theme.num(14, .semibold))
-                } else {
-                    Text("—").font(Theme.num(14)).foregroundStyle(Theme.tertiary)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let selected {
+                ExploreRecordCard(selection: selected) {
+                    withAnimation(Theme.snap) { self.selected = nil }
                 }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Theme.hairline).frame(height: 2)
-                    Rectangle().fill(Color.white)
-                        .frame(width: geo.size.width * CGFloat(barShare), height: 2)
-                }
-            }
-            .frame(height: 2)
-            Text(areaText).font(Theme.num(10)).foregroundStyle(Theme.tertiary)
         }
-        .padding(.vertical, 12)
+        .overlay(alignment: .top) {
+            if !unlocked.isEmpty {
+                Label(unlocked.count == 1 ? "Milestone unlocked" : "\(unlocked.count) milestones unlocked",
+                      systemImage: "sparkles")
+                    .font(Theme.num(14, .semibold))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .foregroundStyle(Theme.canvas)
+                    .background(Theme.accent, in: Capsule())
+                    .padding(.top, 6)
+                    .allowsHitTesting(false)
+                    .transition(.scale(scale: 0.8, anchor: .top).combined(with: .opacity))
+            }
+        }
+        .sensoryFeedback(.success, trigger: celebration)
+        .onChange(of: model.fog.selectedHeatmapCell) { _, cell in
+            guard let cell else { return }
+            model.fog.selectedHeatmapCell = nil
+            let tile = FogGrid.coordinates(of: cell.key)
+            let bounds = FogGrid.bounds(x: tile.x, y: tile.y, zoom: cell.zoom)
+            let firstSeen = cell.zoom == FogGrid.zoom ? model.fog.firstSeen[cell.key] : nil
+            focus(Selection(title: "Travel cell", records: cell.records, firstSeen: firstSeen),
+                  on: bounds.center, span: min(1_000_000, max(350, bounds.widthMeters * 3)))
+        }
+        .onChange(of: ui.showHeatmap) { _, shown in
+            if shown && ui.detent == .full { withAnimation(Theme.spring) { ui.detent = .half } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave, object: context)) { _ in revision += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = Date() }
+        .task(id: request) { await load(request, calendar: calendar) }
+        .task(id: celebration) {
+            guard !unlocked.isEmpty else { return }
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            withAnimation(Theme.snap) { unlocked = [] }
+        }
     }
 
-    private var barShare: Double {
-        guard let f = stat.fraction, largestFraction > 0 else { return 0.004 }
-        return min(1, max(0.004, f / largestFraction))
+    private func selectDistrict(_ district: ExploreDistrict) {
+        focus(Selection(title: district.name, records: district.records,
+                        firstSeen: model.fog.firstSeen[district.representativeCell]),
+              on: FogGrid.center(of: district.representativeCell), span: 3_500)
     }
 
-    private var areaText: String {
-        let explored = String(format: "%.2f", stat.exploredArea / 1_000_000)
-        guard let total = stat.totalArea else { return "\(explored) km² cleared" }
-        return "\(explored) of \(String(format: "%.1f", total / 1_000_000)) km²"
+    private func selectCell(_ key: UInt64) {
+        let records = model.fog.heatmap.levels[FogGrid.zoom]?[key] ?? ExploreRecords()
+        focus(Selection(title: "Explored cell", records: records, firstSeen: model.fog.firstSeen[key]),
+              on: FogGrid.center(of: key), span: 350)
+    }
+
+    private func focus(_ selection: Selection, on point: GeoPoint, span: Double) {
+        withAnimation(Theme.spring) {
+            selected = selection
+            if ui.detent != .half { ui.detent = .half }
+        }
+        ui.fly(to: point, span: span)
+    }
+
+    @MainActor
+    private func load(_ request: Request, calendar: Calendar) async {
+        do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+        let fog = model.fog
+        let container = model.container
+        let cells = fog.cells
+        let dates = fog.firstSeen
+        let localities = fog.localities
+        let areas = fog.areaEstimates
+        let regions = fog.regions
+        let now = Date()
+        let existing = timelineCache.flatMap { cache in
+            cache.store == request.store && cache.revision == request.revision && cache.calendar == calendar
+                && cache.localities == localities ? cache : nil
+        }
+        let work = Task.detached(priority: .userInitiated) { () -> (ExploreReport, TimelineCache)? in
+            let snapshot: TimelineCache
+            if let existing {
+                snapshot = existing
+            } else {
+                let background = ModelContext(container)
+                guard let items = try? background.fetch(FetchDescriptor<TimelineItem>()) else { return nil }
+                let tracks = items.lazy.map { item in
+                    let samples = item.isVisit || item.mode == .airplane ? [] : item.sortedSamples.map(\.geoSample)
+                    let endpoints = [item.leadIn, item.leadOut].compactMap { $0 }
+                    return ExploreTrack(start: item.startDate, end: item.endDate, isVisit: item.isVisit,
+                                        mode: item.mode, distance: item.distance,
+                                        anchors: item.isVisit || endpoints.isEmpty ? [item.center] : endpoints, samples: samples)
+                }
+                let timeline = ExploreStats.timeline(tracks, localities: localities, calendar: calendar)
+                guard !Task.isCancelled else { return nil }
+                let homeNames = ["home", "自宅", "家"]
+                let home = background.allPlaces().first { homeNames.contains($0.name.lowercased()) }?.center
+                snapshot = TimelineCache(store: request.store, revision: request.revision, calendar: calendar,
+                                         localities: localities, timeline: timeline, home: home)
+            }
+            let report = ExploreStats.report(cells: cells, firstSeen: dates, localities: localities,
+                                             estimates: areas, regions: regions, timeline: snapshot.timeline,
+                                             home: snapshot.home, now: now, calendar: calendar)
+            return (report, snapshot)
+        }
+        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard let (report, snapshot) = result, !Task.isCancelled else { return }
+        if existing == nil {
+            timelineCache = snapshot
+            fog.setHeatmap(snapshot.timeline.heatmap)
+        }
+        withAnimation(Theme.snap) {
+            self.report = report
+            if factDay != request.day || openedFact == nil {
+                openedFact = report.fact
+                factDay = request.day
+            }
+        }
+        celebrate(report.badges)
+    }
+
+    private func celebrate(_ badges: Set<ExploreBadge>) {
+        let defaults = UserDefaults.standard
+        let key = model.isDemo ? "explore.shownDemoBadges" : "explore.shownBadges"
+        let shown = Set(defaults.stringArray(forKey: key) ?? [])
+        let new = badges.filter { !shown.contains($0.rawValue) }
+        guard !new.isEmpty else { return }
+        defaults.set(shown.union(new.map(\.rawValue)).sorted(), forKey: key)
+        withAnimation(Theme.spring) {
+            unlocked.formUnion(new)
+            celebration += 1
+        }
     }
 }
