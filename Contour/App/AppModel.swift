@@ -225,7 +225,7 @@ final class AppModel {
         recorder.flushExplored()
         recorder.flush()
         fog.save()
-        exporter.runScheduledExportIfDue()
+        if let exporter { Task { await exporter.runScheduledExportIfDue() } }
         BackgroundRefresh.schedule()
     }
 
@@ -236,7 +236,7 @@ final class AppModel {
         updatePermission()
         recorder.flushExplored()
         recorder.processTail()
-        exporter.runScheduledExportIfDue()
+        if let exporter { Task { await exporter.runScheduledExportIfDue() } }
         fog.save()
         publishWidget()
     }

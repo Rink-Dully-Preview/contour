@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var frequency: Exporter.Frequency = .off
     @State private var folderName: String?
     @State private var message: String?
+    @AppStorage("ContourExportError") private var exportError = ""
     @State private var pickImport = false
 
     var body: some View {
@@ -190,9 +191,13 @@ struct SettingsView: View {
                 }
             }
             Button("Export now") {
-                let urls = model.exporter.runScheduledExportIfDue(force: true)
-                message = urls.isEmpty ? "Nothing was written." : "Wrote \(urls.map(\.lastPathComponent).joined(separator: ", "))"
+                Task {
+                    let urls = await model.exporter.runScheduledExportIfDue(force: true)
+                    message = urls.isEmpty ? "Nothing was written." : "Wrote \(urls.map(\.lastPathComponent).joined(separator: ", "))"
+                }
             }
+            .disabled(model.isDemo)
+            if !exportError.isEmpty { Text(exportError).foregroundStyle(.red) }
             if let last = model.exporter.lastExport {
                 row("Last export", last.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
             }
