@@ -434,17 +434,26 @@ final class AppModel {
               UIApplication.shared.isProtectedDataAvailable else { return }
         let destination = context
         retryingHealth = true
-        Task {
-            defer { retryingHealth = false }
-            var query = FetchDescriptor<TimelineItem>(predicate: #Predicate {
-                $0.isClosed == true && $0.healthFetchedAt == nil && $0.importSource == nil && $0.endDate > $0.startDate
-            }, sortBy: [SortDescriptor(\.endDate, order: .reverse)])
-            query.fetchLimit = 100
-            guard let pending = try? destination.fetch(query) else { return }
-            for item in pending {
-                guard destination === context, UIApplication.shared.isProtectedDataAvailable else { return }
-                if current(item), item.healthFetchedAt == nil { await refreshHealth(for: item) }
-            }
+        Task { await retryPendingHealth(in: destination) }
+    }
+
+    private func pendingHealth(in destination: ModelContext) throws -> [TimelineItem] {
+        let missing = #Predicate<TimelineItem> { item in
+            item.isClosed == true && item.healthFetchedAt == nil && item.importSource == nil
+        }
+        let newest = SortDescriptor<TimelineItem>(\.endDate, order: .reverse)
+        var query = FetchDescriptor<TimelineItem>(predicate: missing, sortBy: [newest])
+        query.fetchLimit = 100
+        return try destination.fetch(query)
+    }
+
+    private func retryPendingHealth(in destination: ModelContext) async {
+        defer { retryingHealth = false }
+        guard destination === context, let pending = try? pendingHealth(in: destination) else { return }
+        for item in pending {
+            guard destination === context, UIApplication.shared.isProtectedDataAvailable else { return }
+            guard current(item), item.healthFetchedAt == nil, item.endDate > item.startDate else { continue }
+            await refreshHealth(for: item)
         }
     }
 
