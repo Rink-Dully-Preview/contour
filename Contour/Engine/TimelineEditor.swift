@@ -66,7 +66,7 @@ struct TimelineEditor {
     }
 
     private static var overrides: [String: String] {
-        get { UserDefaults.standard.stringDictionary(forKey: "ContourOpenModes") ?? [:] }
+        get { UserDefaults.standard.dictionary(forKey: "ContourOpenModes") as? [String: String] ?? [:] }
         set { UserDefaults.standard.set(newValue, forKey: "ContourOpenModes") }
     }
 
