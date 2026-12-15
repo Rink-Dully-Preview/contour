@@ -169,6 +169,16 @@ final class TransitLineTests: XCTestCase {
         XCTAssertNil(network.track(from: a, to: Geo.destination(from: b, distance: 2_000, bearing: 345), line: "Test Line"))
     }
 
+    func testPlaceWordsDoNotIdentifyALine() {
+        for pair in [["Seibu Shinjuku Line", "Shonan-Shinjuku Line"],
+                     ["Seibu Yurakucho Line", "Tokyo Metro Yurakucho Line"],
+                     ["Shonan Monorail Enoshima Line", "Shonan-Shinjuku Line"],
+                     ["Sotetsu Shin-Yokohama Line", "Tokyu Shin-Yokohama Line"]] {
+            XCTAssertNil(TransitNetwork.commonName(pair))
+            XCTAssertNil(TransitNetwork.commonName(Array(pair.reversed())))
+        }
+    }
+
     /// Names that mean one line fold into the shortest; parallel tracks are told apart by where the ride stopped.
     func testCommonNamesAndStopsSettleParallelTracks() {
         XCTAssertEqual(TransitNetwork.commonName(["JR Chuo Line", "JR Chuo Rapid Line", "JR Chuo JC Section Line"]),
@@ -204,7 +214,6 @@ final class TransitLineTests: XCTestCase {
     /// The bundled index names a ride on a public line it covers (Tokyo Metro Ginza Line, Shibuya–Asakusa).
     func testBundledNetworkNamesARide() throws {
         let network = TransitNetwork.bundled
-        try XCTSkipIf(network.isEmpty, "TransitData not generated")
         let ginza = try XCTUnwrap(network.lines.first { $0.name == "Tokyo Metro Ginza Line" })
         let path = try XCTUnwrap(ginza.paths.max { Geo.pathLength($0) < Geo.pathLength($1) })
         let cum = Geo.cumulativeDistances(path)
@@ -225,7 +234,6 @@ final class TransitLineTests: XCTestCase {
     /// stretches neither side of the ratio.
     func testBundledNetworkKeepsSegmentingCheap() throws {
         let network = TransitNetwork.bundled
-        try XCTSkipIf(network.isEmpty, "TransitData not generated")
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
         let samples = DemoScenario.cityDay(on: calendar.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)),
@@ -238,13 +246,30 @@ final class TransitLineTests: XCTestCase {
         XCTAssertLessThan(bundled, 3 * plain, "plain \(plain) s, bundled \(bundled) s of CPU")
     }
 
-    func testBundledNetworkLoads() {
-        let network = TransitNetwork.bundled
-        // Empty until scripts/build_transit_index.py has run; then every line has track and a name.
-        for line in network.lines.prefix(50) {
-            XCTAssertFalse(line.name.isEmpty)
-            XCTAssertFalse(line.paths.isEmpty)
+    func testBundledNetworkLoads() throws {
+        let lines = TransitNetwork.bundled.lines
+        XCTAssertGreaterThanOrEqual(lines.count, 120)
+        XCTAssertGreaterThanOrEqual(lines.reduce(0) { $0 + $1.stations.count }, 2_400)
+        let yamanote = try XCTUnwrap(lines.first { $0.name == "JR Yamanote Line" })
+        XCTAssertGreaterThanOrEqual(yamanote.stations.count, 25)
+        XCTAssertTrue(yamanote.stations.contains { $0.name == "Shibuya" || $0.localName == "渋谷" })
+
+        func valid(_ p: GeoPoint) -> Bool {
+            (-90...90).contains(p.latitude) && (-180...180).contains(p.longitude)
         }
-        print("TRANSIT bundled lines \(network.lines.count), stations \(network.lines.reduce(0) { $0 + $1.stations.count })")
+        for line in lines {
+            XCTAssertFalse(line.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(line.paths.isEmpty, line.name)
+            for path in line.paths {
+                XCTAssertGreaterThanOrEqual(path.count, 2, line.name)
+                XCTAssertTrue(path.allSatisfy(valid), line.name)
+                XCTAssertGreaterThan(Geo.pathLength(path), 0, line.name)
+            }
+            XCTAssertFalse(line.stations.isEmpty, line.name)
+            for station in line.stations {
+                XCTAssertTrue(valid(station.point), line.name)
+                XCTAssertFalse(station.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, line.name)
+            }
+        }
     }
 }

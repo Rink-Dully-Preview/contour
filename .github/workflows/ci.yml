@@ -11,6 +11,9 @@ on:
         description: macOS runner label (macos-15-intel when arm64 runners are out of capacity)
         default: macos-15
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -46,26 +49,24 @@ jobs:
         run: swift test
       - name: Build for the simulator (unsigned)
         run: |
-          set -o pipefail
+          status=0
           xcodebuild -project Contour.xcodeproj -scheme Contour -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning:.*Contour/|\*\* BUILD" | head -300
-      - name: Upload the build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
-          if-no-files-found: ignore
+            CODE_SIGNING_ALLOWED=NO build >build.log 2>&1 || status=$?
+          awk '/error:|warning:.*Contour\/|\*\* BUILD/ && ++n <= 300' build.log
+          exit "$status"
       - name: Build for iPhone (unsigned, for Sideloadly)
         run: |
-          set -o pipefail
+          status=0
           xcodebuild -project Contour.xcodeproj -scheme Contour -sdk iphoneos \
             -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build-device \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 \
-            | tee device.log | grep -E "error:|\*\* BUILD" | head -100
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build >device.log 2>&1 || status=$?
+          awk '/error:|\*\* BUILD/ && ++n <= 100' device.log
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          app=build-device/Build/Products/Release-iphoneos/Contour.app
+          plutil -lint "$app/PrivacyInfo.xcprivacy" "$app/PlugIns/ContourWidgets.appex/PrivacyInfo.xcprivacy"
           mkdir -p ipa/Payload
-          cp -R build-device/Build/Products/Release-iphoneos/Contour.app ipa/Payload/
+          cp -R "$app" ipa/Payload/
           (cd ipa && zip -qry ../Contour.ipa Payload)
           ls -l Contour.ipa
       - name: Upload the iPhone install file
@@ -73,6 +74,39 @@ jobs:
         with:
           name: Contour-ipa
           path: Contour.ipa
+      - name: SwiftData recorder and editor tests
+        run: |
+          # Use the same available iPhone as screenshots so it only needs to boot once.
+          udid=$(xcrun simctl list devices available -j | python3 -I -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          choices = []
+          for runtime, phones in devices.items():
+              if "iOS-" not in runtime:
+                  continue
+              version = tuple(map(int, runtime.split("iOS-")[-1].split("-")))
+              for phone in phones:
+                  name = phone["name"]
+                  if name.startswith("iPhone") and version >= (18,):
+                      choices.append((version, "Pro" in name and "Max" not in name, name, phone["udid"]))
+          print(max(choices)[-1])')
+          status=0
+          xcodebuild test -project Contour.xcodeproj -scheme Contour -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" -derivedDataPath build \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO >app-tests.log 2>&1 || status=$?
+          awk '/error:|failed|Executed .* tests|\*\* TEST/ && ++n <= 120' app-tests.log
+          if [ "$status" -ne 0 ]; then tail -40 app-tests.log; exit "$status"; fi
+          grep -Eq 'Executed [1-9][0-9]* tests?, with .*0 failures' app-tests.log
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            build.log
+            device.log
+            app-tests.log
+          if-no-files-found: ignore
       - name: Screenshots of the demo data
         # A stuck simulator must not hold back the install file and the project package.
         timeout-minutes: ${{ inputs.macos == 'macos-15-intel' && 45 || 20 }}
@@ -87,9 +121,17 @@ jobs:
       - name: Package the project
         if: always()
         run: |
-          rm -rf build shots build.log build-device ipa Contour.ipa device.log
-          cd .. && ditto -c -k --keepParent "$(basename "$GITHUB_WORKSPACE")" Contour-Xcode-project.zip
-          mv Contour-Xcode-project.zip "$GITHUB_WORKSPACE/"
+          stage=$(mktemp -d "$RUNNER_TEMP/contour.XXXXXX")/Contour
+          mkdir "$stage"
+          git archive HEAD | tar -x -C "$stage"
+          ditto Contour.xcodeproj "$stage/Contour.xcodeproj"
+          ditto -c -k --keepParent "$stage" Contour-Xcode-project.zip
+          unzip -Z1 Contour-Xcode-project.zip > "$RUNNER_TEMP/project-files"
+          grep -Fxq 'Contour/Contour.xcodeproj/project.pbxproj' "$RUNNER_TEMP/project-files"
+          if grep -E '(^|/)[.](build|git)(/|$)' "$RUNNER_TEMP/project-files"; then
+            echo "::error::Project archive contains build or Git metadata"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

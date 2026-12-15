@@ -6,8 +6,8 @@ import Foundation
 
 /// Real paths between the demo's public landmarks, as Google encoded polylines (1e-5 degrees).
 enum DemoRoutes {
-    /// 4807 m, 160 points.
-    static let run = Geo.decodePolyline(#"obvxEcdssYzAUDmACw@h@MNe@NUV@VGZZFACETMWy@k@oAs@cAc@c@kAPk@tA}@bAe@Ve@NeCf@i@X[`@IRMv@VkAZa@h@YdCg@d@Ot@g@l@s@Tc@tAkDLO|@m@LQj@kAb@`An@l@^vAh@p@FZLlANh@@EGNX|@Hh@DdBIpBKz@c@rBjAj@kAk@_@vAMTMLq@d@{Bz@qA`A{@iBk@P{@Ii@HUCUKk@CKESUSc@WWIUOQHKgAsCIc@EoATwAVg@LMh@YtCm@d@Sd@]l@s@Tc@tAkDLO|@m@LQj@kAb@`An@l@^vAh@p@FZLlANh@@EGNX|@Hh@DdBIpBKz@c@rBjAj@kAk@_@vAMTMLq@d@{Bz@qA`A{@iBk@P{@Ii@Hu@Sa@?KESUSc@WWIUOQHKgAsCIc@Ca@Am@N_ANk@Za@h@YdCg@d@Od@W|@cAj@uAjAQb@b@r@bAj@nAVx@ULBDG@[[WFWAOTOd@i@LBv@ElA{AT"#)
+    /// 4807 m, 159 points.
+    static let run = Geo.decodePolyline(#"obvxEcdssYzAUDmACw@h@MNe@NUV@VGZZFACETMWy@k@oAs@cAc@c@kAPk@tAm@r@e@\u@XeCf@i@X[`@WjAVkAZa@h@YdCg@d@Ot@g@l@s@Tc@tAkDLO|@m@LQj@kAb@`An@l@^vAh@p@FZLlANh@@EGNX|@Hh@DdBIpBKz@c@rBjAj@kAk@_@vAMTMLq@d@{Bz@qA`A{@iBk@P{@Ii@HUCUKk@CKESUSc@WWIUOQHKgAsCIc@EoATwAVg@LMh@YtCm@d@Sd@]l@s@Tc@tAkDLO|@m@LQj@kAb@`An@l@^vAh@p@FZLlANh@@EGNX|@Hh@DdBIpBKz@c@rBjAj@kAk@_@vAMTMLq@d@{Bz@qA`A{@iBk@P{@Ii@Hu@Sa@?KESUSc@WWIUOQHKgAsCIc@Ca@Am@N_ANk@Za@h@YdCg@d@Od@W|@cAj@uAjAQb@b@r@bAj@nAVx@ULBDG@[[WFWAOTOd@i@LBv@ElA{AT"#)
     /// 1801 m, 46 points.
     static let walkToShibuya = Geo.decodePolyline(#"kdvxEsfssYxCXBm@Cw@h@MNe@NUV@VGZZFADPTKBFp@]HVjPsHjAeApLmFDBf@QhAQbBa@`EGJId@E\Ob@a@dCuDAKl@?VKhA?d@g@nCd@NI\D@LDHlAXb@?t@O^]VC[}AGB"#)
     /// 3642 m, 61 points.
@@ -19,11 +19,11 @@ enum DemoRoutes {
     /// 994 m, 30 points.
     static let walkToBusStop = Geo.decodePolyline(#"_syxEcprsYEi@g@o@p@KGq@zB]CUCA@LLAiAiMKKIy@NSGiDGK?k@RAIeEv@CCsBd@AEQnAm@Qm@r@_@?QJG|C}@CM"#)
     /// 4620 m, 53 points.
-    static let bus = Geo.decodePolyline(#"ifyxEa`tsYyBj@}Ah@s@aCUcA{@sHaAyGw@wK?s@ZoBl@aBf@y@hBrAp@l@dBnB`Ax@tE`DzBlAdAPt@@~Cm@vAm@lAw@rA_@dEAvLFzAKr@WzHqFbAg@xNkCZKfAq@lBaAnFuB~@OVAn@Dp@XpDvCtDxB`GpEtLrHlJ~GtAn@hA\pAHvUg@f@En@QzBy@EZ\|A"#)
+    static let bus = Geo.decodePolyline(#"ifyxEa`tsYyBj@}Ah@s@aCUcA{@sHaAyGw@wK?s@ZoBl@aBf@y@hBrAp@l@dBnB`Ax@tE`DzBlAdAPt@@~Cm@vAm@lAw@rA_@dEAvLFzAKr@WzHqFbAg@xNkCZKfAq@lBaAnFuB~@Oz@@XFb@RpDvCtDxB`GpEtLrHlJ~GtAn@hA\pAHvUg@f@En@QzBy@EZ\|A"#)
     /// 2250 m, 43 points.
     static let cycle = Geo.decodePolyline(#"spsxEwqtsYUHIPwBp@[UEaBm@Lg@DqDLcFH_AnGiB?c@Gm@]c@m@wCOmDWyCg@}BS_J_@}BQYDMPEZxAtERhAFt@PrNe@@Av@Kh@s@dAa@t@_GlC@NCn@i@n@m@dAe@LQAS[G[{AT"#)
-    /// 4989 m, 43 points.
-    static let drive = Geo.decodePolyline(#"obvxEcdssYvRuUIgHM{AUaAkDkKGY@a@Jo@pYmx@iNwLgL{I]_@a@k@Qa@mBuHeDcKwFiUzEaBb@I\?j@F`@Pl@j@r@z@ZRb@N`@Db@?dOwBnKgBv@_@|EuDhIaIh@y@bCcFlAaFHFb@hACp@EJPv@h@S"#)
+    /// 7246 m, 93 points.
+    static let drive = Geo.decodePolyline(#"kdvxEsfssYxCXBm@Cw@h@MNe@NUV@VGZZFADPTK^xAJfA?x@Gn@Mp@g@hAY\]Xg@Xi@Ry@NsARoAJGrGOdBsHu@mAQ_@KOa@DEBSAWfAuDBOCOBNCNgAtD@VK~@hAVvVjCzAHvAKtBm@bD_C{@mFIkAm@sh@Gu@Ee@UaAkDkKGY@a@Jo@pYmx@iNwLgL{I]_@a@k@Qa@mBuHeDcKwFiUzEaBb@I\?j@F`@Pl@j@r@z@ZRb@N`@Db@?dOwBnKgBv@_@|EuDhIaIh@y@bCcFlAaFHFb@hACp@EJPv@h@S"#)
     /// 454 m, 26 points.
     static let walkToRoppongi = Geo.decodePolyline(#"c}sxEozysYi@RQw@Va@U@MGFMLGc@iAKG]gAWKK@kAd@DLEBAEI@So@k@\ICEBWs@KFeAuCA@"#)
     /// 637 m, 24 points.
@@ -32,8 +32,8 @@ enum DemoRoutes {
     static let gondola = Geo.decodePolyline(#"mi__FkhhhYvBvRhVroB"#)
     /// 730 m, 2 points.
     static let alpenQuad = Geo.decodePolyline(#"_q~~Ea|chYkA`r@"#)
-    /// 1034 m, 10 points.
-    static let upperRunA = Geo.decodePolyline(#"ks~~E_ibhYf@uDn@eGt@kKlAoEl@aFDyBFwJLwByE`G"#)
+    /// 1034 m, 9 points.
+    static let upperRunA = Geo.decodePolyline(#"ks~~E_ibhYf@uDn@eGt@kKlAoEl@aFLqNLwByE`G"#)
     /// 923 m, 9 points.
     static let upperRunB = Geo.decodePolyline(#"ks~~E_ibhYf@uDA_BRmFPqIb@kMJkHGcFg@nE"#)
     /// 2582 m, 41 points.

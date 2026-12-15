@@ -28,6 +28,8 @@ targets:
     platform: iOS
     sources:
       - path: Contour
+      - path: Config/Contour/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Shared
     dependencies:
       - target: ContourWidgets
@@ -46,6 +48,8 @@ targets:
     platform: iOS
     sources:
       - path: ContourWidgets
+      - path: Config/ContourWidgets/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Shared
       - path: Contour/Models/TransportMode.swift
       # The Red Hat fonts and their loader, so the widgets match the app.
@@ -60,12 +64,30 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: Config/ContourWidgets.entitlements
         SKIP_INSTALL: YES
+  ContourAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ContourAppTests
+    dependencies:
+      - target: Contour
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CONTOUR_BUNDLE_ID).tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Contour.app/Contour
+        BUNDLE_LOADER: $(TEST_HOST)
 schemes:
   Contour:
     build:
       targets:
         Contour: all
         ContourWidgets: all
+        ContourAppTests: [test]
+    test:
+      config: Debug
+      targets:
+        - ContourAppTests
     run:
       config: Debug
     archive:

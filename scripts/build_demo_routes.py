@@ -17,6 +17,11 @@ import time
 import urllib.parse
 import urllib.request
 
+# Isolated Python (-I) omits the script directory. Only add this checkout's sibling generator.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build_transit_index import encode, simplify
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "Contour", "Engine", "DemoRoutes.swift")
 CACHE = sys.argv[1] if len(sys.argv) > 1 else "/tmp/contour-osm"
@@ -115,34 +120,6 @@ def length(path):
     return sum(dist(a, b) for a, b in zip(path, path[1:]))
 
 
-def simplify(path, tolerance):
-    """Douglas–Peucker in local metres."""
-    if len(path) < 3:
-        return path
-    lat0 = path[0][0]
-    xy = [((p[1] - path[0][1]) * 111_320 * math.cos(math.radians(lat0)), (p[0] - path[0][0]) * 111_132) for p in path]
-    keep = [False] * len(path)
-    keep[0] = keep[-1] = True
-    stack = [(0, len(path) - 1)]
-    while stack:
-        i, j = stack.pop()
-        (x1, y1), (x2, y2) = xy[i], xy[j]
-        dx, dy = x2 - x1, y2 - y1
-        norm = math.hypot(dx, dy)
-        best, index = 0.0, -1
-        for k in range(i + 1, j):
-            if norm < 1e-6:  # a closed loop: measure from the shared end point
-                d = math.hypot(xy[k][0] - x1, xy[k][1] - y1)
-            else:
-                d = abs(dy * (xy[k][0] - x1) - dx * (xy[k][1] - y1)) / norm
-            if d > best:
-                best, index = d, k
-        if best > tolerance:
-            keep[index] = True
-            stack += [(i, index), (index, j)]
-    return [p for p, k in zip(path, keep) if k]
-
-
 def join(*parts):
     out = []
     for part in parts:
@@ -158,21 +135,6 @@ def between(path, start, end):
     j = min(range(len(path)), key=lambda k: dist(path[k], end))
     part = path[i:j + 1] if i <= j else list(reversed(path[j:i + 1]))
     return join([start], part, [end])
-
-
-def encode(path):
-    """Google's encoded polyline format, 1e-5 degrees (about 1 m)."""
-    out, last = [], (0, 0)
-    for lat, lon in path:
-        cur = (round(lat * 1e5), round(lon * 1e5))
-        for delta in (cur[0] - last[0], cur[1] - last[1]):
-            v = ~(delta << 1) if delta < 0 else delta << 1
-            while v >= 0x20:
-                out.append(chr((0x20 | (v & 0x1F)) + 63))
-                v >>= 5
-            out.append(chr(v + 63))
-        last = cur
-    return "".join(out)
 
 
 # --- the routes -------------------------------------------------------------------------------------------------
@@ -245,6 +207,16 @@ def ski_ways():
     }
 
 
+def drive_from_gate():
+    """The demo has one outbound leg. Follow mapped paths to the pickup and car roads from there.
+
+    Starting the trace at the car alone still draws a straight connector from the preceding park visit.
+    """
+    road = osrm("drive_gate.json", "car", [YOYOGI_GATE, PARK_ROAD, ROPPONGI_HILLS], spur=900)
+    access = osrm("gate_to_pickup.json", "foot", [YOYOGI_GATE, road[0]])
+    return join([YOYOGI_GATE], access, road, [ROPPONGI_HILLS])
+
+
 def main():
     routes = {
         "run": yoyogi_loop(),
@@ -257,8 +229,7 @@ def main():
         "bus": join([BUS_STOP], osrm("bus_station.json", "car", [BUS_STOP, MEIJI_SHINJUKU, MEIJI_JINGUMAE,
                                                                  SCRAMBLE_STOP], spur=900), [SCRAMBLE_STOP]),
         "cycle": join([SCRAMBLE], osrm("cycle.json", "bike", [SCRAMBLE, YOYOGI]), [YOYOGI]),
-        "drive": join([YOYOGI], osrm("drive_park_east.json", "car", [PARK_ROAD, ROPPONGI_HILLS], spur=900),
-                      [ROPPONGI_HILLS]),
+        "drive": drive_from_gate(),
         "walkToRoppongi": join([ROPPONGI_HILLS], osrm("walk_roppongi.json", "foot", [ROPPONGI_HILLS, ROPPONGI]),
                                [ROPPONGI]),
     }
