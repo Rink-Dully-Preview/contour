@@ -16,7 +16,7 @@ enum TransportMode: String, Codable, CaseIterable, Identifiable, Sendable {
         case .train: return "Train"
         case .subway: return "Subway"
         case .airplane: return "Flight"
-        case .skiing: return "Ski Run"
+        case .skiing: return "Ski run"
         case .lift: return "Lift"
         case .unknown: return "Trip"
         }

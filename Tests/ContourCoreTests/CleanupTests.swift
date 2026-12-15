@@ -24,4 +24,17 @@ final class CleanupTests: XCTestCase {
         XCTAssertTrue(fix(0, altitude: 38, verticalAccuracy: -1).hasAltitude)
         XCTAssertFalse(fix(0, altitude: .nan).hasAltitude)
     }
+
+    /// EF-15: a straight grade stays straight however unevenly it was sampled, and speed never dips below 0.
+    func testProfileSmoothingFollowsDistanceAndNeverGoesNegative() {
+        let cumulative: [Double] = [0, 10, 20, 30, 40, 50, 51, 52, 53, 54, 55, 70, 90, 100, 110, 120]
+        let smooth = ProfileSmoothing.smooth(cumulative.map { 100 + 0.5 * $0 }, cumulative: cumulative, halfWindow: 12)
+        for (i, d) in cumulative.enumerated() {
+            XCTAssertEqual(smooth[i], 100 + 0.5 * d, accuracy: 1e-9, "at \(d) m")
+        }
+        let speeds: [Double] = [0, 0, 0, 0, 1, 2, 3, 4, 5]
+        let along = speeds.indices.map { Double($0) * 10 }
+        XCTAssertLessThan(ProfileSmoothing.smooth(speeds, cumulative: along, halfWindow: 15)[0], 0)
+        XCTAssertTrue(ProfileSmoothing.smoothSpeeds(speeds, cumulative: along, halfWindow: 15).allSatisfy { $0 >= 0 })
+    }
 }
