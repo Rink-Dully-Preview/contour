@@ -66,3 +66,7 @@ Thumbs.db
 .vscode/
 *.swp
 *~
+
+# Raw traces exported from Settings → Debug hold real coordinates: replay them locally, never commit them
+contour-raw-*.json
+Tests/Traces/

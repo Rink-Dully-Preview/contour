@@ -19,6 +19,14 @@ final class Place {
     var firstVisit: Date?
     var lastVisit: Date?
     var locality: String?
+    /// The person's own note: what this place is to them.
+    var note: String?
+    /// Photo library local identifiers taken here across all visits (never the images), newest first, and when
+    /// they were last gathered, so the place screen does not re-query the library on every open.
+    var photoIDs: [String] = []
+    var photosFetchedAt: Date?
+    /// Other names this place has had (an automatic name replaced by the person's own).
+    var aliases: [String] = []
     @Relationship(deleteRule: .nullify, inverse: \TimelineItem.place)
     var visits: [TimelineItem] = []
 

@@ -28,8 +28,13 @@ struct MapTimelineView: View {
                     .presentationBackground(Theme.sheet)
             }
             .sheet(isPresented: $ui.showCalendar) {
-                CalendarSheet(day: $ui.day)
-                    .presentationDetents([.medium])
+                CalendarSheet(ui: ui)
+                    .presentationDetents([.medium, .large])
+                    .presentationBackground(Theme.sheet)
+            }
+            .sheet(item: $ui.placeDetail) { place in
+                PlaceDetailView(ui: ui, place: place)
+                    .presentationDetents([.large])
                     .presentationBackground(Theme.sheet)
             }
     }
@@ -68,6 +73,21 @@ struct DayScene: View {
                 } content: { isFull in
                     SheetBody(ui: ui, items: items, isSkiDay: isSkiDay, ns: ns, isFull: isFull)
                 }
+                if let change = ui.modeUndo {
+                    // "Changed to Cycle · Undo" over the bottom of the screen (issue #4).
+                    ModeUndoToast(change: change) { undo(change) }
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .id(change.id)
+                        .task(id: change.id) {
+                            try? await Task.sleep(nanoseconds: 4_000_000_000)
+                            guard !Task.isCancelled, ui.modeUndo?.id == change.id else { return }
+                            withAnimation(Theme.spring) { ui.modeUndo = nil }
+                        }
+                        .zIndex(5)
+                }
                 if let photo = ui.expandedPhotoID {
                     PhotoViewer(id: photo, ns: ns) {
                         withAnimation(Theme.spring) { ui.expandedPhotoID = nil }
@@ -85,14 +105,22 @@ struct DayScene: View {
         .background(Color.black)
         .mapScope(mapScope)
         .task { await setUp() }
+        .onAppear { _ = expandPending() }
         .onChange(of: ui.day) { _, _ in
+            // A mode change on another day can no longer be undone from here.
+            if ui.modeUndo != nil { ui.modeUndo = nil }
+            if expandPending() { return }
+            // An item already opened on the new day (from the place screen) stays open.
+            if let id = ui.expandedID, items.contains(where: { $0.id == id }) { return }
             ui.collapse()
             ui.selectedID = nil
             Task {
                 try? await Task.sleep(nanoseconds: 150_000_000)
-                ui.frameDay(items)
+                if !expandPending() && ui.selectedID == nil { ui.frameDay(items) }
             }
         }
+        .onChange(of: items.map(\.id)) { _, _ in _ = expandPending() }
+        .onChange(of: ui.pendingExpandID) { _, _ in _ = expandPending() }
         .onChange(of: ui.showFog) { _, on in
             if model.launchScreen == nil { UserDefaults.standard.set(on, forKey: AppSettings.fogVisible) }
         }
@@ -100,6 +128,23 @@ struct DayScene: View {
             // The day arrived after the first frame (demo days are written in the background): frame it.
             if wasEmpty && !isEmpty && ui.selectedID == nil { ui.frameDay(items) }
         }
+    }
+
+    /// Opens the item the place screen asked for (`ui.showOnTimeline`) once this day's items include it.
+    @discardableResult
+    private func expandPending() -> Bool {
+        guard let id = ui.pendingExpandID, let item = items.first(where: { $0.id == id }) else { return false }
+        ui.pendingExpandID = nil
+        ui.expand(item, skiDay: isSkiDay)
+        return true
+    }
+
+    /// Undo from the toast: finds the changed trip among the day's items and puts its mode back.
+    private func undo(_ change: ModeChange) {
+        if let item = items.first(where: { $0.id == change.itemID }) {
+            model.editor.undo(change, on: item)
+        }
+        withAnimation(Theme.spring) { ui.modeUndo = nil }
     }
 
     /// First appearance: frame the day, then (for screenshot runs) open the requested screen.
@@ -284,7 +329,13 @@ struct SheetHeader: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isToday)
-                Spacer()
+                Spacer(minLength: 8)
+                if !isToday {
+                    TodayPill {
+                        withAnimation(Theme.spring) { ui.day = Calendar.current.startOfDay(for: Date()) }
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
                 Button { ui.showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .semibold))
                         .frame(width: 36, height: 36)
@@ -300,6 +351,7 @@ struct SheetHeader: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 6)
+        .animation(Theme.spring, value: isToday)
         .sensoryFeedback(.selection, trigger: ui.day)
     }
 
@@ -376,31 +428,5 @@ struct SheetBody: View {
         }
         .transition(.opacity)
         .animation(Theme.spring, value: ui.tab)
-    }
-}
-
-struct CalendarSheet: View {
-    @Binding var day: Date
-    @Environment(\.dismiss) private var dismiss
-    @State private var picked = Date()
-
-    var body: some View {
-        VStack(spacing: 12) {
-            DatePicker("Day", selection: $picked, in: ...Date(), displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .tint(.white)
-            Button {
-                day = Calendar.current.startOfDay(for: picked)
-                dismiss()
-            } label: {
-                Text("Show day").font(Theme.sans(15, .semibold)).foregroundStyle(Color.black)
-                    .frame(maxWidth: .infinity).padding(.vertical, 13)
-                    .background(Capsule().fill(Color.white))
-            }
-            .buttonStyle(PressScale())
-        }
-        .padding(18)
-        .onAppear { picked = day }
-        .preferredColorScheme(.dark)
     }
 }

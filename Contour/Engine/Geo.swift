@@ -260,51 +260,244 @@ enum Geo {
         return zip(points, keep).compactMap { $1 ? $0 : nil }
     }
 
-    /// A smooth curve through the points for drawing: noise below `tolerance` metres is simplified away, then a
-    /// centripetal Catmull–Rom spline (no loops or cusps, unlike the uniform kind) is sampled every `spacing` metres.
-    /// The curve passes through every kept point, so corners stay where the road turns, just rounded.
-    static func smoothPath(_ points: [GeoPoint], tolerance: Double = 3, spacing: Double = 8) -> [GeoPoint] {
-        var kept: [GeoPoint] = []
-        for p in simplify(points, tolerance: tolerance) where kept.last.map({ distance($0, p) > 0.5 }) ?? true {
-            kept.append(p)
+    /// A smooth curve through the points for drawing.
+    ///
+    /// 1. With `speeds`, jitter is averaged away first, over a stretch of path that grows with how vague the fixes
+    ///    are and shrinks with speed: a 2 km/h walk with 15 m fixes needs far more smoothing than a 60 km/h train.
+    /// 2. Douglas–Peucker at `tolerance` metres (raised a little for slow, vague tracks) removes what is left.
+    /// 3. A centripetal Catmull–Rom curve (no loops or cusps, unlike the uniform kind) runs through the kept
+    ///    points, its pull capped so a hairpin never bulges off the route and a sharp corner is one clean bend.
+    /// 4. The curve is resampled every `spacing` metres, so the drawn line does not pulse on short segments.
+    /// It starts and ends exactly on the first and last point, so consecutive items never detach.
+    static func smoothPath(_ points: [GeoPoint], speeds: [Double]? = nil, accuracies: [Double]? = nil,
+                           times: [Date]? = nil, tolerance: Double = 3, spacing: Double = 8) -> [GeoPoint] {
+        guard points.count > 2 else { return points }
+        let proj = LocalProjection(origin: points[0])
+        var xy = points.map { proj.project($0) }
+        var tol = tolerance
+        if let speeds, speeds.count == points.count {
+            let acc = accuracies.flatMap { $0.count == points.count ? $0 : nil }
+            let ts = times.flatMap { $0.count == points.count ? $0 : nil }
+            xy = denoise(xy, speeds: speeds, accuracies: acc, times: ts)
+            let known = speeds.filter { $0 >= 0 }
+            let typical = known.isEmpty ? 1.5 : Stats.median(known)
+            let vague = acc.map { Stats.median($0.filter { $0 > 0 }) } ?? 10
+            let slow = Stats.clamp(1 - (typical - 2) / 10, 0, 1)
+            tol = tolerance + slow * min(8, 0.5 * vague)
         }
-        guard kept.count > 2 else { return kept }
-        let proj = LocalProjection(origin: kept[0])
-        let xy = kept.map { proj.project($0) }
-        var out: [GeoPoint] = [kept[0]]
-        out.reserveCapacity(kept.count * 4)
-        for i in 0..<(xy.count - 1) {
-            let p1 = xy[i], p2 = xy[i + 1]
-            // Phantom end points mirror the first and last segments.
-            let p0 = i > 0 ? xy[i - 1] : (x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y)
-            let p3 = i + 2 < xy.count ? xy[i + 2] : (x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y)
-            let length = hypot(p2.x - p1.x, p2.y - p1.y)
-            let steps = min(32, max(1, Int((length / spacing).rounded(.up))))
-            for k in 1...steps {
-                let q = catmullRom(p0, p1, p2, p3, Double(k) / Double(steps))
-                out.append(proj.unproject(x: q.x, y: q.y))
+        var kept: [(x: Double, y: Double)] = []
+        for i in simplifiedIndices(xy, tolerance: tol) {
+            if let last = kept.last, hypot(xy[i].x - last.x, xy[i].y - last.y) <= 0.5 {
+                if i == xy.count - 1 { kept[kept.count - 1] = xy[i] }
+                continue
             }
+            kept.append(xy[i])
+        }
+        guard kept.count > 2 else { return resample(kept, spacing: spacing).map { proj.unproject(x: $0.x, y: $0.y) } }
+
+        // Tangents of the centripetal Catmull–Rom curve at each kept point, as cubic Bézier handles.
+        let n = kept.count
+        func knot(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double)) -> Double {
+            max(1e-4, pow(hypot(b.x - a.x, b.y - a.y), 0.5))
+        }
+        var out: [(x: Double, y: Double)] = [kept[0]]
+        out.reserveCapacity(n * 4)
+        // Each segment is resampled on its own, so the curve still runs exactly through every kept point
+        // (corners stay where the road turns).
+        for i in 0..<(n - 1) {
+            let p1 = kept[i], p2 = kept[i + 1]
+            let p0 = i > 0 ? kept[i - 1] : (x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y)
+            let p3 = i + 2 < n ? kept[i + 2] : (x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y)
+            let t01 = knot(p0, p1), t12 = knot(p1, p2), t23 = knot(p2, p3)
+            func tangent(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double), _ c: (x: Double, y: Double),
+                         _ tab: Double, _ tbc: Double) -> (x: Double, y: Double) {
+                // Barry–Goldman form, scaled to the segment's own parameter span.
+                let x = (b.x - a.x) / tab - (c.x - a.x) / (tab + tbc) + (c.x - b.x) / tbc
+                let y = (b.y - a.y) / tab - (c.y - a.y) / (tab + tbc) + (c.y - b.y) / tbc
+                return (x * t12, y * t12)
+            }
+            let length = hypot(p2.x - p1.x, p2.y - p1.y)
+            func span(_ a: Int, _ b: Int) -> Double {
+                guard a >= 0, b < n else { return .infinity }
+                return hypot(kept[b].x - kept[a].x, kept[b].y - kept[a].y)
+            }
+            // Cap the pull: a handle never reaches past 40 % of the shorter segment at its point (no bulge where
+            // a long straight meets a short one), and nearly folds at a hairpin so the turn reads as one bend.
+            func capped(_ m: (x: Double, y: Double), at k: Int) -> (x: Double, y: Double) {
+                var scale = 1.0
+                let handle = hypot(m.x, m.y) / 3
+                let limit = 0.4 * min(length, span(k - 1, k), span(k, k + 1))
+                if handle > limit { scale = limit / handle }
+                if k > 0 && k < n - 1 {
+                    let a = kept[k - 1], b = kept[k], c = kept[k + 1]
+                    let turn = abs(headingDelta(atan2(b.x - a.x, b.y - a.y) * 180 / .pi,
+                                                atan2(c.x - b.x, c.y - b.y) * 180 / .pi))
+                    if turn > 100 { scale *= Stats.clamp((180 - turn) / 80, 0.15, 1) }
+                }
+                return (m.x * scale, m.y * scale)
+            }
+            let m1 = capped(tangent(p0, p1, p2, t01, t12), at: i)
+            let m2 = capped(tangent(p1, p2, p3, t12, t23), at: i + 1)
+            let c1 = (x: p1.x + m1.x / 3, y: p1.y + m1.y / 3)
+            let c2 = (x: p2.x - m2.x / 3, y: p2.y - m2.y / 3)
+            // Sampled finely, then evenly every `spacing` metres along the segment.
+            let steps = min(96, max(2, Int((length / max(0.5, spacing / 4)).rounded(.up))))
+            var fine: [(x: Double, y: Double)] = [p1]
+            for k in 1...steps {
+                let u = Double(k) / Double(steps), v = 1 - u
+                let x = v * v * v * p1.x + 3 * v * v * u * c1.x + 3 * v * u * u * c2.x + u * u * u * p2.x
+                let y = v * v * v * p1.y + 3 * v * v * u * c1.y + 3 * v * u * u * c2.y + u * u * u * p2.y
+                fine.append((x, y))
+            }
+            out += resample(fine, spacing: spacing).dropFirst()
+        }
+        return out.map { proj.unproject(x: $0.x, y: $0.y) }
+    }
+
+    /// Averages each fix with its neighbours along the path, over ±(1.5 × accuracy) / (1 + speed / 3) metres
+    /// (3–30 m), triangle-weighted. Distance along the path is measured on a coarse simplified line (jitter
+    /// between dense fixes would otherwise make every window look long). The ends stay put.
+    private static func denoise(_ xy: [(x: Double, y: Double)], speeds: [Double], accuracies: [Double]?,
+                                times: [Date]?) -> [(x: Double, y: Double)] {
+        let n = xy.count
+        guard n > 2 else { return xy }
+        let vague = accuracies.map { Stats.median($0.filter { $0 > 0 }) } ?? 10
+        let along = times.flatMap { speedDistance(xy, speeds: speeds, times: $0) }
+            ?? coarseDistance(xy, tolerance: max(4, 0.8 * vague))
+        // A first pass shows where the path really turns (a street corner); the second pass shrinks its windows
+        // there, so corners are rounded, not cut.
+        let first = average(xy, along: along, speeds: speeds, accuracies: accuracies, vague: vague, corners: [])
+        let coarse = simplifiedIndices(first, tolerance: max(4, 0.6 * vague))
+        var corners: [Double] = []
+        if coarse.count > 2 {
+            for k in 1..<(coarse.count - 1) {
+                let a = first[coarse[k - 1]], b = first[coarse[k]], c = first[coarse[k + 1]]
+                let turn = abs(headingDelta(atan2(b.x - a.x, b.y - a.y) * 180 / .pi, atan2(c.x - b.x, c.y - b.y) * 180 / .pi))
+                if turn >= 50 { corners.append(along[coarse[k]]) }
+            }
+        }
+        return corners.isEmpty ? first
+            : average(xy, along: along, speeds: speeds, accuracies: accuracies, vague: vague, corners: corners)
+    }
+
+    private static func average(_ xy: [(x: Double, y: Double)], along: [Double], speeds: [Double],
+                                accuracies: [Double]?, vague: Double, corners: [Double]) -> [(x: Double, y: Double)] {
+        let n = xy.count
+        var out = xy
+        var lo = 0, hi = 0, corner = 0
+        for i in 1..<(n - 1) {
+            let v = speeds[i] >= 0 ? speeds[i] : 1.5
+            let acc = accuracies?[i] ?? vague
+            let half = Stats.clamp(acc * 2.0 / (1 + v / 3), 3, 30)
+            // Near the ends the window shrinks, so the line still leaves from and arrives at its end points.
+            let room = min(along[i] - along[0], along[n - 1] - along[i])
+            while corner + 1 < corners.count && corners[corner + 1] <= along[i] { corner += 1 }
+            let nearCorner = corners.isEmpty ? Double.infinity
+                : min(abs(corners[corner] - along[i]), corner + 1 < corners.count ? abs(corners[corner + 1] - along[i]) : .infinity)
+            let h = max(0.5, min(half, room, max(5, nearCorner)))
+            while lo < i && along[i] - along[lo] > h { lo += 1 }
+            if hi < i { hi = i }
+            while hi + 1 < n && along[hi + 1] - along[i] <= h { hi += 1 }
+            while hi > i && along[hi] - along[i] > h { hi -= 1 }
+            var sx = 0.0, sy = 0.0, sw = 0.0
+            for j in lo...hi {
+                let w = 1 - abs(along[j] - along[i]) / (h + 1e-6)
+                guard w > 0 else { continue }
+                sx += w * xy[j].x
+                sy += w * xy[j].y
+                sw += w
+            }
+            if sw > 0 { out[i] = (sx / sw, sy / sw) }
         }
         return out
     }
 
-    /// Centripetal (alpha 0.5) Catmull–Rom between p1 and p2 at `u` in 0...1.
-    private static func catmullRom(_ p0: (x: Double, y: Double), _ p1: (x: Double, y: Double),
-                                   _ p2: (x: Double, y: Double), _ p3: (x: Double, y: Double),
-                                   _ u: Double) -> (x: Double, y: Double) {
-        func knot(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double)) -> Double {
-            max(1e-4, pow(hypot(b.x - a.x, b.y - a.y), 0.5))
+    /// Distance along the path from Doppler speed × time (jitter between fixes does not add to it). Nil when
+    /// too few fixes have a speed.
+    private static func speedDistance(_ xy: [(x: Double, y: Double)], speeds: [Double], times: [Date]) -> [Double]? {
+        guard speeds.filter({ $0 >= 0 }).count * 2 >= speeds.count else { return nil }
+        var out = [0.0]
+        for i in 1..<xy.count {
+            let dt = max(0, times[i].timeIntervalSince(times[i - 1]))
+            let v = speeds[i] >= 0 ? (speeds[i] + max(0, speeds[i - 1])) / 2 : -1
+            // A silence or a missing speed: the straight hop, which is all there is.
+            let step = v >= 0 && dt <= 30 ? v * dt : hypot(xy[i].x - xy[i - 1].x, xy[i].y - xy[i - 1].y)
+            out.append(out[i - 1] + step)
         }
-        let t0 = 0.0, t1 = t0 + knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3)
-        let t = t1 + (t2 - t1) * u
-        func lerp(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double), _ ta: Double, _ tb: Double)
-            -> (x: Double, y: Double) {
-            let w = (t - ta) / (tb - ta)
-            return (a.x + (b.x - a.x) * w, a.y + (b.y - a.y) * w)
+        return out
+    }
+
+    /// Distance along a coarse simplified line through the fixes, never going backwards.
+    private static func coarseDistance(_ xy: [(x: Double, y: Double)], tolerance: Double) -> [Double] {
+        let n = xy.count
+        let coarseIndex = simplifiedIndices(xy, tolerance: tolerance)
+        let coarse = coarseIndex.map { xy[$0] }
+        var coarseCum = [0.0]
+        for i in 1..<coarse.count {
+            coarseCum.append(coarseCum[i - 1] + hypot(coarse[i].x - coarse[i - 1].x, coarse[i].y - coarse[i - 1].y))
         }
-        let a1 = lerp(p0, p1, t0, t1), a2 = lerp(p1, p2, t1, t2), a3 = lerp(p2, p3, t2, t3)
-        let b1 = lerp(a1, a2, t0, t2), b2 = lerp(a2, a3, t1, t3)
-        return lerp(b1, b2, t1, t2)
+        // Each fix's position along the coarse line, never going backwards.
+        var along = [Double](repeating: 0, count: n)
+        var seg = 0
+        for i in 0..<n {
+            var best = (d: Double.infinity, s: along[max(0, i - 1)], k: seg)
+            for k in seg..<min(coarse.count - 1, seg + 4) {
+                let a = coarse[k], b = coarse[k + 1]
+                let dx = b.x - a.x, dy = b.y - a.y
+                let len2 = dx * dx + dy * dy
+                let t = len2 > 0 ? Stats.clamp(((xy[i].x - a.x) * dx + (xy[i].y - a.y) * dy) / len2, 0, 1) : 0
+                let d = hypot(xy[i].x - (a.x + t * dx), xy[i].y - (a.y + t * dy))
+                if d < best.d { best = (d, coarseCum[k] + t * sqrt(len2), k) }
+            }
+            seg = best.k
+            along[i] = max(i > 0 ? along[i - 1] : 0, best.s)
+        }
+        return along
+    }
+
+    /// Indices Douglas–Peucker keeps, first and last always.
+    private static func simplifiedIndices(_ xy: [(x: Double, y: Double)], tolerance: Double) -> [Int] {
+        guard xy.count > 2, tolerance > 0 else { return Array(xy.indices) }
+        var keep = [Bool](repeating: false, count: xy.count)
+        keep[0] = true
+        keep[xy.count - 1] = true
+        var stack: [(Int, Int)] = [(0, xy.count - 1)]
+        while let (s, e) = stack.popLast() {
+            guard e > s + 1 else { continue }
+            var maxD = 0.0, index = s
+            for i in (s + 1)..<e {
+                let d = perpendicularDistance(xy[i], xy[s], xy[e])
+                if d > maxD { maxD = d; index = i }
+            }
+            if maxD > tolerance {
+                keep[index] = true
+                stack.append((s, index))
+                stack.append((index, e))
+            }
+        }
+        return keep.indices.filter { keep[$0] }
+    }
+
+    /// Points every `spacing` metres along the polyline, exactly through its first and last point.
+    private static func resample(_ xy: [(x: Double, y: Double)], spacing: Double) -> [(x: Double, y: Double)] {
+        guard xy.count > 1, spacing > 0 else { return xy }
+        var cum = [0.0]
+        for i in 1..<xy.count { cum.append(cum[i - 1] + hypot(xy[i].x - xy[i - 1].x, xy[i].y - xy[i - 1].y)) }
+        let total = cum.last!
+        guard total > spacing * 1.5 else { return [xy.first!, xy.last!] }
+        let count = Int((total / spacing).rounded())
+        let step = total / Double(max(1, count))
+        var out = [xy[0]]
+        var j = 1
+        for k in 1..<max(1, count) {
+            let d = Double(k) * step
+            while j < xy.count - 1 && cum[j] < d { j += 1 }
+            let seg = cum[j] - cum[j - 1]
+            let t = seg > 0 ? (d - cum[j - 1]) / seg : 0
+            out.append((xy[j - 1].x + (xy[j].x - xy[j - 1].x) * t, xy[j - 1].y + (xy[j].y - xy[j - 1].y) * t))
+        }
+        out.append(xy.last!)
+        return out
     }
 
     /// Google's encoded polyline format at 1e-5 degrees (the demo's real paths are stored this way).

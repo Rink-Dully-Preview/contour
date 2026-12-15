@@ -1,18 +1,56 @@
 import Foundation
 import SwiftData
 
+/// One mode change, with what it replaced, so the "Changed to Cycle · Undo" toast can put everything back.
+struct ModeChange: Equatable, Identifiable {
+    let id = UUID()
+    let itemID: UUID
+    let from: TransportMode
+    let to: TransportMode
+    let previousDetail: String?
+    let previousRouteName: String?
+    let wasUserEdited: Bool
+    let wasClosed: Bool
+    /// The remembered routes as they were before this change taught them (nil when it taught nothing).
+    let previousRoutes: [RouteMemoryEntry]?
+}
+
 /// Hand edits to the timeline: rename, fix mode, merge, split, delete, rebuild a day.
 /// Edited items are marked so the recorder never rewrites them.
 @MainActor
 struct TimelineEditor {
     let context: ModelContext
     let learner: PlaceLearner
+    /// Where mode corrections are remembered (issue #4); nil in previews and tests.
+    var routes: RouteMemoryStore? = nil
 
-    func setMode(_ item: TimelineItem, _ mode: TransportMode) {
-        guard item.isTrip else { return }
+    /// Sets a trip's mode and remembers it for the same route. Picking the mode it already has confirms it
+    /// (the "?" goes and the route is remembered). Returns the change for undo.
+    @discardableResult
+    func setMode(_ item: TimelineItem, _ mode: TransportMode) -> ModeChange? {
+        guard item.isTrip else { return nil }
+        let before = (mode: item.mode, detail: item.detail, line: item.routeName, edited: item.isUserEdited,
+                      closed: item.isClosed)
         item.mode = mode
         if mode != .lift { item.detail = nil }
+        if !mode.isTransit { item.routeName = nil }
+        let learned = mode == .unknown ? nil : routes?.learn(from: item, mode: mode)
         markEdited(item)
+        save()
+        return ModeChange(itemID: item.id, from: before.mode, to: mode, previousDetail: before.detail,
+                          previousRouteName: before.line, wasUserEdited: before.edited, wasClosed: before.closed,
+                          previousRoutes: learned)
+    }
+
+    /// Reverts a mode change, including what it taught the route memory.
+    func undo(_ change: ModeChange, on item: TimelineItem) {
+        guard item.id == change.itemID else { return }
+        item.mode = change.from
+        item.detail = change.previousDetail
+        item.routeName = change.previousRouteName
+        item.isUserEdited = change.wasUserEdited
+        item.isClosed = change.wasClosed
+        if let previous = change.previousRoutes { routes?.restore(previous) }
         save()
     }
 
@@ -128,6 +166,51 @@ struct TimelineEditor {
             for v in created where v.isVisit { learner.attach(v) }
         }
         save()
+    }
+
+    /// Folds stored ghost trips (under 30 s or 25 m, left by older builds) into the visit before them, and
+    /// joins visits in a row at the same place. Hand-edited items are left alone. Returns how many items went.
+    @discardableResult
+    func repairGhosts(from start: Date, to end: Date) -> Int {
+        var items = context.items(from: start, to: end)
+        var removed = 0
+        var i = 1
+        while i < items.count {
+            let item = items[i], previous = items[i - 1]
+            let ghost = item.isTrip && !item.isUserEdited && previous.isVisit
+                && (item.duration < 30 || item.distance < 25)
+            let samePlace = item.isVisit && previous.isVisit && !item.isUserEdited
+                && ((item.place != nil && item.place?.id == previous.place?.id)
+                    || Geo.distance(item.center, previous.center) <= 120)
+            if ghost || samePlace {
+                absorb(item, into: previous)
+                items.remove(at: i)
+                removed += 1
+            } else {
+                i += 1
+            }
+        }
+        if removed > 0 { save() }
+        return removed
+    }
+
+    /// `keep` takes over `other`'s time, fixes and photos without being marked as edited (an automatic repair).
+    private func absorb(_ other: TimelineItem, into keep: TimelineItem) {
+        keep.endDate = max(keep.endDate, other.endDate)
+        let moving = other.samples
+        if !moving.isEmpty { keep.samples.append(contentsOf: moving) }
+        var seen = Set<String>()
+        keep.photoIDs = (keep.photoIDs + other.photoIDs).filter { seen.insert($0).inserted }
+        if other.isVisit, let place = other.place {
+            if keep.place == nil {
+                keep.place = place // the place keeps its one visit
+            } else {
+                place.visitCount = max(0, place.visitCount - 1)
+            }
+        }
+        context.delete(other)
+        keep.stats = ItemStats.compute(samples: keep.sortedSamples.map(\.geoSample), start: keep.startDate,
+                                       end: keep.endDate)
     }
 
     private func leadIn(for item: TimelineItem) -> GeoPoint? {

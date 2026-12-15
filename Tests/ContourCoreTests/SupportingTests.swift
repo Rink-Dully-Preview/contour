@@ -91,61 +91,6 @@ final class ExportTests: XCTestCase {
     }
 }
 
-final class PlaceClustererTests: XCTestCase {
-    func testMatchesNearbyPlaceAndPrefersNamed() {
-        let center = GeoPoint(35.6585, 139.7022)
-        let named = KnownPlace(id: UUID(), center: Geo.destination(from: center, distance: 40, bearing: 0), radius: 50,
-                               name: "Studio", isUserNamed: true, visitCount: 2)
-        let other = KnownPlace(id: UUID(), center: Geo.destination(from: center, distance: 30, bearing: 180), radius: 50,
-                               name: "Shop", isUserNamed: false, visitCount: 1)
-        XCTAssertEqual(PlaceClusterer.match(center: center, radius: 30, in: [named, other])?.name, "Studio")
-        let far = Geo.destination(from: center, distance: 500, bearing: 90)
-        XCTAssertNil(PlaceClusterer.match(center: far, radius: 30, in: [named, other]))
-    }
-
-    func testLearningMovesCentreAndCountsVisits() {
-        let p = KnownPlace(id: UUID(), center: GeoPoint(35.0, 139.0), radius: 40, name: "X", isUserNamed: true, visitCount: 1)
-        let visit = Geo.destination(from: p.center, distance: 20, bearing: 90)
-        let learned = PlaceClusterer.learn(p, visitCenter: visit, visitRadius: 30)
-        XCTAssertEqual(learned.visitCount, 2)
-        XCTAssertEqual(Geo.distance(learned.center, p.center), 10, accuracy: 0.5)
-    }
-}
-
-final class PowerPolicyTests: XCTestCase {
-    func testSleepsWhenStillAndWakesWhenMoving() {
-        var policy = PowerPolicy()
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        let home = GeoPoint(35.6716, 139.6949)
-        var states: [PowerState] = []
-        for i in 0..<40 {
-            let s = GeoSample(timestamp: t0.addingTimeInterval(Double(i) * 15), latitude: home.latitude,
-                              longitude: home.longitude, horizontalAccuracy: 10, speed: 0, motion: .stationary,
-                              motionConfidence: 0.9)
-            if let st = policy.observe(s) { states.append(st) }
-        }
-        XCTAssertEqual(states, [.idle, .sleeping])
-        let away = Geo.destination(from: home, distance: 150, bearing: 90)
-        let moved = GeoSample(timestamp: t0.addingTimeInterval(700), latitude: away.latitude, longitude: away.longitude,
-                              horizontalAccuracy: 10, speed: 1.4, motion: .walking, motionConfidence: 0.9)
-        XCTAssertEqual(policy.observe(moved), .active)
-    }
-
-    func testPrecisionWhenFast() {
-        var policy = PowerPolicy()
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        var last: PowerState?
-        for i in 0..<40 {
-            let p = Geo.destination(from: GeoPoint(35.0, 139.0), distance: Double(i) * 15, bearing: 0)
-            last = policy.observe(GeoSample(timestamp: t0.addingTimeInterval(Double(i)), latitude: p.latitude,
-                                            longitude: p.longitude, horizontalAccuracy: 5, speed: 15,
-                                            motion: .automotive, motionConfidence: 0.9)) ?? last
-        }
-        XCTAssertEqual(policy.state, .precision)
-        XCTAssertEqual(PowerPolicy.config(for: .sleeping, lowPower: false).standardUpdates, false)
-    }
-}
-
 final class InsightsTests: XCTestCase {
     func testMonthTotals() {
         let cal = TestSupport.tokyo

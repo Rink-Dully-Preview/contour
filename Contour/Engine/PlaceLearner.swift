@@ -35,27 +35,57 @@ final class PlaceLearner {
         visit.place = place
     }
 
+    /// Makes a place for a visit from an automatic name, or links the visit to the place nearby that already
+    /// has that name (any casing): one place, one spelling. Unnamed visits around it join it too, so the
+    /// cluster is named at once instead of one lookup per visit.
     @discardableResult
     func createPlace(for visit: TimelineItem, name: String, category: String?, source: String,
                      locality: String?) -> Place {
-        let place = Place(name: name, center: visit.center, radius: max(35, visit.radius), source: source,
+        let clean = PlaceNames.clean(name)
+        if let same = context.allPlaces().first(where: {
+            PlaceNames.same($0.name, clean) && Geo.distance($0.center, visit.center) <= 150
+        }) {
+            link(visit, to: same)
+            return same
+        }
+        let place = Place(name: clean, center: visit.center, radius: max(35, visit.radius), source: source,
                           category: category)
         place.locality = locality
         context.insert(place)
         link(visit, to: place)
+        if source != "user" { claimUnnamedVisits(near: place) }
         return place
     }
 
+    /// Links the unnamed visits that fall in a place's cluster to it.
+    func claimUnnamedVisits(near place: Place) {
+        for other in visits(near: place.center, within: max(place.radius, 45) + 30) where other.place == nil {
+            link(other, to: place)
+            other.namingFailure = nil
+        }
+    }
+
     /// The person renamed a visit: name its place (making one if needed) and teach the whole cluster.
+    /// A visit that only reached a named place through its generous reach (well outside its radius) gets a place
+    /// of its own instead, so naming the café next door never renames "House".
     func rename(_ visit: TimelineItem, to name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = PlaceNames.clean(name)
         guard !trimmed.isEmpty, visit.isVisit else { return }
         let place: Place
-        if let existing = visit.place, existing.isUserNamed || existing.visitCount <= 1 {
+        if let existing = visit.place, PlaceNames.same(existing.name, trimmed) {
+            existing.name = trimmed
+            place = existing
+        } else if let existing = visit.place,
+                  (existing.isUserNamed && Geo.distance(existing.center, visit.center) <= existing.radius + 30)
+                    || existing.visitCount <= 1 {
+            let old = PlaceNames.clean(existing.name)
+            if !old.isEmpty, !existing.isUserNamed, !existing.aliases.contains(where: { PlaceNames.same($0, old) }) {
+                existing.aliases.append(old)
+            }
             existing.name = trimmed
             place = existing
         } else {
-            // An auto-named place shared with other visits keeps its name; this cluster gets its own place.
+            // A place shared with other visits keeps its name; this visit's cluster gets its own place.
             if let old = visit.place { old.visitCount = max(0, old.visitCount - 1) }
             visit.place = nil
             place = createPlace(for: visit, name: trimmed, category: nil, source: "user", locality: nil)
@@ -63,6 +93,7 @@ final class PlaceLearner {
         place.isUserNamed = true
         place.sourceRaw = "user"
         visit.customTitle = nil
+        visit.namingFailure = nil
         visit.isUserEdited = true
         visit.isClosed = true
 

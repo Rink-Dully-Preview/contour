@@ -1,0 +1,100 @@
+import XCTest
+@testable import ContourCore
+
+/// Issue #2: the power engine sleeps when still, wakes at once when moving, and is not fooled by indoor drift,
+/// a train held at a station, or a phone whose distance filter holds fixes back.
+final class PowerPolicyTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    private let home = GeoPoint(35.6716, 139.6949)
+
+    private func fix(_ p: GeoPoint, _ t: TimeInterval, accuracy: Double = 10, speed: Double = 0,
+                     motion: MotionHint = .stationary, confidence: Double = 0.9) -> GeoSample {
+        GeoSample(timestamp: t0.addingTimeInterval(t), latitude: p.latitude, longitude: p.longitude,
+                  horizontalAccuracy: accuracy, speed: speed, motion: motion, motionConfidence: confidence)
+    }
+
+    func testSleepsWhenStillAndWakesWhenMoving() {
+        var policy = PowerPolicy()
+        var states: [PowerState] = []
+        for i in 0..<40 {
+            if let st = policy.observe(fix(home, Double(i) * 15)) { states.append(st) }
+        }
+        XCTAssertEqual(states, [.idle, .sleeping])
+        let away = Geo.destination(from: home, distance: 150, bearing: 90)
+        XCTAssertEqual(policy.observe(fix(away, 700, speed: 1.4, motion: .walking)), .active)
+    }
+
+    func testPrecisionWhenFast() {
+        var policy = PowerPolicy()
+        for i in 0..<40 {
+            let p = Geo.destination(from: GeoPoint(35.0, 139.0), distance: Double(i) * 15, bearing: 0)
+            _ = policy.observe(fix(p, Double(i), accuracy: 5, speed: 15, motion: .automotive))
+        }
+        XCTAssertEqual(policy.state, .precision)
+    }
+
+    func testSleepKeepsCoarseUpdatesRunning() {
+        // Standard updates never stop, so the app is not suspended and can wake itself without iOS's help.
+        let sleeping = PowerPolicy.config(for: .sleeping, lowPower: false)
+        XCTAssertTrue(sleeping.standardUpdates)
+        XCTAssertEqual(sleeping.accuracy, .threeKilometers)
+        XCTAssertEqual(sleeping.wakeRegionRadius, 120)
+        XCTAssertTrue(PowerState.allCases.allSatisfy { PowerPolicy.config(for: $0, lowPower: true).standardUpdates })
+    }
+
+    func testVagueIndoorFixesDoNotWakeIt() {
+        var policy = PowerPolicy()
+        _ = policy.observe(fix(home, 0, accuracy: 20))
+        var woke = false
+        for i in 1..<60 {
+            // Indoor fixes 70–90 m off with 65 m accuracy, phone still on the desk.
+            let p = Geo.destination(from: home, distance: 70 + Double(i % 3) * 10, bearing: Double(i * 37 % 360))
+            if policy.observe(fix(p, Double(i) * 20, accuracy: 65)) == .active { woke = true }
+        }
+        XCTAssertFalse(woke)
+        XCTAssertEqual(policy.state, .sleeping)
+    }
+
+    func testNeverSleepsInAVehicle() {
+        var policy = PowerPolicy()
+        var states: [PowerState] = []
+        // A train held at a station for ten minutes: no speed, CoreMotion still says automotive.
+        for i in 0..<60 {
+            if let s = policy.observe(fix(home, Double(i) * 10, speed: 0, motion: .automotive, confidence: 0.8)) {
+                states.append(s)
+            }
+        }
+        XCTAssertFalse(states.contains(.sleeping))
+        XCTAssertEqual(policy.state, .idle)
+    }
+
+    func testWaitsLongerBeforeSleepingNearAStation() {
+        var policy = PowerPolicy()
+        for i in 0..<60 { _ = policy.observe(fix(home, Double(i) * 10), nearTransit: true) }
+        // Ten minutes on a platform: idle, not asleep (sleep would lose the start of the ride).
+        XCTAssertEqual(policy.state, .idle)
+        for i in 60..<100 { _ = policy.observe(fix(home, Double(i) * 10), nearTransit: true) }
+        XCTAssertEqual(policy.state, .sleeping)
+    }
+
+    func testTickSleepsWithoutFixes() {
+        var policy = PowerPolicy()
+        _ = policy.observe(fix(home, 0))
+        _ = policy.observe(fix(home, 130))
+        XCTAssertEqual(policy.state, .idle)
+        // The 40 m distance filter holds fixes back; the clock alone moves it to sleep.
+        XCTAssertNil(policy.tick(now: t0.addingTimeInterval(200)))
+        XCTAssertEqual(policy.tick(now: t0.addingTimeInterval(400)), .sleeping)
+    }
+
+    func testMotionWakesItAtOnce() {
+        var policy = PowerPolicy()
+        for i in 0..<40 { _ = policy.observe(fix(home, Double(i) * 15)) }
+        XCTAssertEqual(policy.state, .sleeping)
+        XCTAssertNil(policy.motion(.walking, confidence: 0.4, at: t0.addingTimeInterval(700)))
+        XCTAssertEqual(policy.motion(.walking, confidence: 0.95, at: t0.addingTimeInterval(710)), .active)
+        // Still again afterwards: it goes back to sleep in the usual time.
+        for i in 0..<40 { _ = policy.observe(fix(home, 720 + Double(i) * 15)) }
+        XCTAssertEqual(policy.state, .sleeping)
+    }
+}

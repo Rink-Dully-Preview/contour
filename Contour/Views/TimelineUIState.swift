@@ -41,6 +41,15 @@ struct RouteGeometry {
     let displayPoints: [GeoPoint]
     let display: [CLLocationCoordinate2D]
     let displayCumulative: [Double]
+    /// The drawn line split into measured stretches and estimated ones (a silence with no fixes between two real
+    /// points), in order. The map draws estimated runs dashed; together they are `display`.
+    let runs: [Run]
+    var hasEstimatedRuns: Bool { runs.contains(where: \.isEstimated) }
+
+    struct Run {
+        let coordinates: [CLLocationCoordinate2D]
+        let isEstimated: Bool
+    }
 
     var length: Double { cumulative.last ?? 0 }
 
@@ -51,23 +60,30 @@ struct RouteGeometry {
         center = item.center
         radius = item.radius
         var pts: [GeoPoint] = [], alts: [Double] = [], spds: [Double] = [], ts: [Date] = []
+        var raw: [Double] = [], accs: [Double] = []
         let samples = item.sortedSamples
         if item.isTrip, let lead = item.leadIn {
             pts.append(lead)
             alts.append(samples.first?.altitude ?? 0)
             spds.append(0)
+            raw.append(samples.first?.speed ?? -1)
+            accs.append(10)
             ts.append(item.startDate)
         }
         for s in samples {
             pts.append(s.point)
             alts.append(s.altitude)
             spds.append(max(0, s.speed))
+            raw.append(s.speed)
+            accs.append(s.horizontalAccuracy)
             ts.append(s.timestamp)
         }
-        if item.isTrip, samples.isEmpty, let out = item.leadOut {
+        if item.isTrip, let out = item.leadOut {
             pts.append(out)
             alts.append(alts.last ?? 0)
             spds.append(0)
+            raw.append(samples.last?.speed ?? -1)
+            accs.append(10)
             ts.append(item.endDate)
         }
         if pts.isEmpty { pts = [item.center]; alts = [0]; spds = [0]; ts = [item.startDate] }
@@ -82,10 +98,55 @@ struct RouteGeometry {
         displaySpeeds = ProfileSmoothing.smooth(spds, cumulative: cumulative,
                                                 halfWindow: ProfileSmoothing.halfWindow(forLength: length, minimum: 8) / 2)
         times = ts
-        let curve = item.isVisit ? [item.center] : Geo.smoothPath(pts, tolerance: 3, spacing: 8)
-        displayPoints = curve
-        display = curve.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-        displayCumulative = Geo.cumulativeDistances(curve)
+        func coordinate(_ p: GeoPoint) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude)
+        }
+        if item.isVisit {
+            displayPoints = [item.center]
+            runs = [Run(coordinates: [coordinate(item.center)], isEstimated: false)]
+        } else {
+            // Measured stretches are smoothed on their own; a silence stays a plain (dashed) connector between
+            // its two real ends, so the spline never invents a curve where nothing was recorded.
+            var curve: [GeoPoint] = []
+            var built: [Run] = []
+            let stretches = EstimatedGaps.runs(points: pts, times: ts, hasLeadIn: item.leadIn != nil,
+                                               hasLeadOut: item.leadOut != nil && !samples.isEmpty,
+                                               allEstimated: samples.isEmpty)
+            let track = RouteGeometry.track(for: item, points: pts, accuracies: accs, runs: stretches,
+                                            hasSamples: !samples.isEmpty)
+            for (k, run) in stretches.enumerated() {
+                let piece = Array(pts[run.range])
+                // A train on a known line follows its track; otherwise speed-aware smoothing: slow, vague
+                // stretches are smoothed much more than a train's (issue #5).
+                let drawn = track.map { Geo.smoothPath($0[k], tolerance: 3, spacing: 8) } ?? (run.isEstimated ? piece
+                    : Geo.smoothPath(piece, speeds: Array(raw[run.range]), accuracies: Array(accs[run.range]),
+                                     times: Array(ts[run.range]), tolerance: 3, spacing: 8))
+                built.append(Run(coordinates: drawn.map(coordinate), isEstimated: run.isEstimated))
+                curve += curve.last == drawn.first ? Array(drawn.dropFirst()) : drawn
+            }
+            displayPoints = curve.isEmpty ? pts : curve
+            runs = built
+        }
+        display = displayPoints.map(coordinate)
+        displayCumulative = Geo.cumulativeDistances(displayPoints)
+    }
+
+    /// A rail trip on a named line, drawn along the line's track (display only): one piece per run, or nil when
+    /// the line is unknown or the fixes leave its track. A silent leg follows the track between its ends.
+    private static func track(for item: TimelineItem, points: [GeoPoint], accuracies: [Double],
+                              runs: [EstimatedGaps.Run], hasSamples: Bool) -> [[GeoPoint]]? {
+        guard item.isTrip, item.mode == .train || item.mode == .subway,
+              let name = item.routeName, !name.isEmpty else { return nil }
+        let network = TransitNetwork.bundled
+        if !hasSamples {
+            guard runs.count == 1, let a = item.leadIn, let b = item.leadOut,
+                  let path = network.track(from: a, to: b, line: name) else { return nil }
+            return [path]
+        }
+        let pieces = network.trackRuns(points: points, accuracies: accuracies, runs: runs,
+                                       leadIn: item.leadIn != nil, leadOut: item.leadOut != nil,
+                                       line: name, mode: item.mode)
+        return pieces?.count == runs.count ? pieces : nil
     }
 
     /// The first part of the drawn curve, for the draw-in animation.
@@ -215,6 +276,15 @@ final class TimelineUIState {
     var showSettings = false
     var showCalendar = false
     var profileMetric: ProfileMetric = .elevation
+    /// The place screen (issue #8): set with `showPlace(_:)`, presented as a sheet by `MapTimelineView`.
+    var placeDetail: Place?
+    /// The last one-tap mode change, for the "Changed to Cycle · Undo" toast (issue #4).
+    var modeUndo: ModeChange?
+    /// Visit/travel density over the map, beside the fog layer (issue #7).
+    var showHeatmap = false
+    /// An item to expand once its day's items have loaded (opening a visit from the place screen).
+    /// `DayScene` consumes it: when `items` contains it, it calls `expand` and clears it.
+    var pendingExpandID: UUID?
     @ObservationIgnored private var cache: [UUID: (key: String, geometry: RouteGeometry)] = [:]
     /// What MapKit has shown it allows for pitch (see `PitchLimit`), and the last framing, to correct it once.
     @ObservationIgnored private var pitchLimit = PitchLimit()
@@ -263,7 +333,7 @@ final class TimelineUIState {
     }
 
     func geometry(for item: TimelineItem) -> RouteGeometry {
-        let key = "\(item.samples.count)|\(item.endDate.timeIntervalSince1970)|\(item.startDate.timeIntervalSince1970)|\(item.modeRaw)"
+        let key = "\(item.samples.count)|\(item.endDate.timeIntervalSince1970)|\(item.startDate.timeIntervalSince1970)|\(item.modeRaw)|\(item.routeName ?? "")"
         if let hit = cache[item.id], hit.key == key { return hit.geometry }
         let g = RouteGeometry(item: item)
         cache[item.id] = (key, g)
@@ -323,6 +393,21 @@ final class TimelineUIState {
         }
         guard !pts.isEmpty else { return }
         move(to: cameraFitting(pts, altitudes: heights, pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
+    }
+
+    /// Opens the place screen for a visit's place (does nothing for an unnamed visit without a place).
+    func showPlace(_ place: Place?) {
+        guard let place else { return }
+        placeDetail = place
+    }
+
+    /// Closes the place screen and opens an item on its own day's timeline.
+    func showOnTimeline(_ item: TimelineItem) {
+        placeDetail = nil
+        tab = .timeline
+        pendingExpandID = item.id
+        let start = Calendar.current.startOfDay(for: item.startDate)
+        if start != day { day = start }
     }
 
     func fly(to point: GeoPoint, span: Double = 700) {

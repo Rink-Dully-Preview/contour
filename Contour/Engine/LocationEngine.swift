@@ -23,6 +23,13 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
     private(set) var powerState: PowerState = .active
     /// Set when tracking is wanted; authorization changes resume it.
     private var wantsTracking = false
+    /// Held for the whole recording: it keeps the app eligible for location updates in the background, also
+    /// with "While Using" permission, and lets a suspended app restart them.
+    private var backgroundSession: CLBackgroundActivitySession?
+    /// Moves the power engine on while no fixes arrive (an idle phone's distance filter holds them back).
+    private var ticker: Timer?
+    /// Whether a point is near a station or stop, where people wait (the engine sleeps later there).
+    var isNearTransit: ((GeoPoint) -> Bool)?
 
     override init() {
         super.init()
@@ -57,9 +64,11 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
         manager.allowsBackgroundLocationUpdates = true
         manager.pausesLocationUpdatesAutomatically = false
         manager.showsBackgroundLocationIndicator = false
+        if backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
         manager.startMonitoringVisits()
         manager.startMonitoringSignificantLocationChanges()
         apply(.active)
+        startTicking()
         log.info("tracking started")
     }
 
@@ -70,18 +79,51 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
         manager.stopMonitoringVisits()
         manager.stopMonitoringSignificantLocationChanges()
         clearWakeRegion()
+        backgroundSession?.invalidate()
+        backgroundSession = nil
+        ticker?.invalidate()
+        ticker = nil
         log.info("tracking stopped")
+    }
+
+    /// The app came to the foreground (or was relaunched in the background): re-arm the session and the
+    /// location settings for the current state. Safe to call any number of times.
+    func resume() {
+        guard wantsTracking, isAuthorized else { return }
+        guard isRunning else { return start() }
+        if backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
+        manager.allowsBackgroundLocationUpdates = true
+        manager.pausesLocationUpdatesAutomatically = false
+        apply(powerState)
+        if ticker == nil { startTicking() }
     }
 
     /// Feed every filtered fix back so the power engine can decide how hard the GPS works.
     func observe(filtered sample: GeoSample) {
-        guard isRunning, let next = policy.observe(sample) else { return }
+        let nearTransit = isNearTransit?(sample.point) ?? false
+        guard isRunning, let next = policy.observe(sample, nearTransit: nearTransit) else { return }
         apply(next)
     }
 
     func wake(at sample: GeoSample? = nil) {
         guard isRunning else { return }
         if let next = policy.wake(at: sample) { apply(next) } else if powerState == .sleeping { apply(.active) }
+    }
+
+    /// CoreMotion changed its mind; steady movement wakes a sleeping engine at once.
+    func motionChanged(_ hint: MotionHint, confidence: Double) {
+        guard isRunning, let next = policy.motion(hint, confidence: confidence, at: Date()) else { return }
+        apply(next)
+    }
+
+    private func startTicking() {
+        ticker?.invalidate()
+        ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isRunning, let next = self.policy.tick(now: Date()) else { return }
+                self.apply(next)
+            }
+        }
     }
 
     private func apply(_ state: PowerState) {
@@ -110,6 +152,7 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
         case .tenMeters: return kCLLocationAccuracyNearestTenMeters
         case .hundredMeters: return kCLLocationAccuracyHundredMeters
         case .kilometer: return kCLLocationAccuracyKilometer
+        case .threeKilometers: return kCLLocationAccuracyThreeKilometers
         }
     }
 
@@ -142,6 +185,14 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
         MainActor.assumeIsolated {
             if visit.departureDate != .distantFuture { self.wake() }
             self.onVisit?(visit)
+        }
+    }
+
+    nonisolated func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
+        // Pausing is switched off, but if iOS pauses anyway, start again rather than lose the rest of the trip.
+        MainActor.assumeIsolated {
+            self.log.notice("updates paused by the system; resuming")
+            self.resume()
         }
     }
 

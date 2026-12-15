@@ -6,6 +6,8 @@ enum ModeDecoder {
         let range: Range<Int>
         let mode: TransportMode
         let confidence: Double
+        /// The other modes this stretch supports, best first, without `.unknown` (for the one-tap strip).
+        var candidates: [TransportMode] = []
     }
 
     private struct Frame {
@@ -24,6 +26,59 @@ enum ModeDecoder {
         guard samples.count > 1 else {
             return samples.isEmpty ? [] : [Leg(range: 0..<1, mode: .unknown, confidence: 0)]
         }
+        return refine(viterbi(samples, context: context), samples)
+    }
+
+    /// The decoded legs, with a ranked fallback where the evidence was weak: a leg that covers real ground is
+    /// never left as `.unknown` (it takes the best-supported plausible mode at low confidence, so the row shows
+    /// "Train ?" with the one-tap strip rather than "Trip"), and no leg keeps a mode its speed rules out
+    /// (300 m in a minute is not a walk). `.unknown` stays only for short, genuinely ambiguous legs.
+    private static func refine(_ decoded: [(leg: Leg, support: [TransportMode: Double])],
+                               _ samples: [GeoSample]) -> [Leg] {
+        decoded.map { item in
+            let leg = item.leg
+            let piece = Array(samples[leg.range])
+            // Simplified first: the raw path length of jittery fixes can be several times the real distance.
+            let distance = Geo.pathLength(Geo.simplify(piece.map(\.point), tolerance: 15))
+            let duration = (piece.last?.timestamp ?? Date()).timeIntervalSince(piece.first?.timestamp ?? Date())
+            let implied = duration > 0 ? distance / duration : 0
+            let p85 = Stats.percentile(piece.map(\.speed).filter { $0 >= 0 }, 0.85)
+            let ranked = item.support.filter { $0.key != .unknown }.sorted { $0.value > $1.value }.map(\.key)
+            let allowed = ranked.filter { Self.plausible($0, implied: implied, p85: p85, distance: distance) }
+            var out = leg
+            out.candidates = Array((allowed + ranked.filter { !allowed.contains($0) }).prefix(5))
+            if leg.mode == .unknown, distance >= 200, duration >= 45, let best = allowed.first {
+                out = Leg(range: leg.range, mode: best, confidence: min(0.3, leg.confidence + 0.2),
+                          candidates: out.candidates)
+            } else if leg.mode != .unknown, !leg.mode.isSki,
+                      !Self.plausible(leg.mode, implied: implied, p85: p85, distance: distance),
+                      let best = allowed.first {
+                out = Leg(range: leg.range, mode: best, confidence: min(0.35, leg.confidence),
+                          candidates: out.candidates)
+            }
+            return out
+        }
+    }
+
+    /// Whether a leg's speeds allow a mode at all (generous bounds: GPS speed spikes are common). `p85` is the
+    /// Doppler speed when the fixes have one (0 otherwise), `implied` the simplified distance over the duration.
+    static func plausible(_ mode: TransportMode, implied: Double, p85: Double, distance: Double) -> Bool {
+        let doppler = p85 > 0
+        let fast = max(implied, doppler ? p85 * 0.8 : 0)
+        switch mode {
+        case .walking: return doppler ? p85 <= 3.3 : implied <= 2.5
+        case .running: return doppler ? p85 >= 1.6 && p85 <= 7.5 : implied >= 1.4 && implied <= 6.5
+        case .cycling: return doppler ? p85 <= 16 : implied <= 12
+        case .driving, .bus: return fast >= 1.5 && implied <= 45
+        case .train: return fast >= 2.5 && distance >= 400
+        case .subway: return distance >= 400
+        case .airplane: return implied >= 30 && distance >= 30_000
+        case .skiing, .lift, .unknown: return true
+        }
+    }
+
+    private static func viterbi(_ samples: [GeoSample], context: ClassifierContext)
+        -> [(leg: Leg, support: [TransportMode: Double])] {
         let track = ModeTrack(samples)
         let frames = observations(track, context: context)
         let boundaries = [0.0] + frames.map { track.times[$0.end] }
@@ -79,7 +134,7 @@ enum ModeDecoder {
 
         var end = frames.count
         var current = modes.indices.max { paths[end * width + $0].score < paths[end * width + $1].score }
-        var legs: [Leg] = []
+        var legs: [(leg: Leg, support: [TransportMode: Double])] = []
         while let m = current, end > 0 {
             let path = paths[end * width + m]
             let mode = modes[m]
@@ -89,11 +144,27 @@ enum ModeDecoder {
                 return sum + frame.duration * min(frame.confidenceLimit, confidence)
             } / max(1, elapsed)
             let upper = end == frames.count ? samples.count : frames[end].start
-            legs.append(Leg(range: frames[path.start].start..<upper, mode: mode, confidence: confidence))
+            // Each mode's summed evidence over the leg, for the ranked fallback and the one-tap strip.
+            var support: [TransportMode: Double] = [:]
+            for (k, other) in modes.enumerated() {
+                support[other] = prefix[end * width + k] - prefix[path.start * width + k]
+            }
+            legs.append((Leg(range: frames[path.start].start..<upper, mode: mode, confidence: confidence), support))
             end = path.start
             current = path.previous
         }
         return legs.reversed()
+    }
+
+    /// Riding along a bundled rail line at vehicle speed supports the train over the car, bus and bicycle
+    /// (roads beside the tracks are why this is a boost, not a verdict).
+    static func applyCorridor(_ e: inout [TransportMode: Double], share: Double, speed: Double) {
+        guard share > 0.5, speed >= 4 else { return }
+        let w = (share - 0.5) * 2
+        e[.train, default: 0] = e[.train, default: 0] * (1 + 1.6 * w) + 0.35 * w
+        e[.driving, default: 0] *= 1 - 0.45 * w
+        e[.bus, default: 0] *= 1 - 0.45 * w
+        e[.cycling, default: 0] *= 1 - 0.6 * w
     }
 
     private static func minimumDuration(of mode: TransportMode) -> TimeInterval {
@@ -125,14 +196,28 @@ enum ModeDecoder {
         let samples = track.samples
         let sparse = track.typicalInterval > 25 || samples.count <= 2
         var stationCache: [GeoPoint: Double] = [:]
-        let cachedContext = ClassifierContext(stationDistance: context.stationDistance.map { distance in
-            { point in
+        var cachedContext = context
+        if context.stationDistance != nil || context.transit != nil {
+            cachedContext.stationDistance = { point in
                 if let cached = stationCache[point] { return cached }
-                let value = distance(point) ?? .infinity
+                let value = context.stationMeters(point) ?? .infinity
                 stationCache[point] = value
                 return value
             }
-        }, isMountainDay: context.isMountainDay)
+        }
+        let prior = context.routePrior
+        // Whether each fix runs along a rail track, worked out once per fix: route windows overlap heavily.
+        var nearRail = [Int8](repeating: -1, count: samples.count)
+        func railShare(_ low: Int, _ high: Int, _ network: TransitNetwork) -> Double {
+            let step = max(1, (high - low + 1) / 40)
+            var on = 0, n = 0
+            for i in stride(from: low, through: high, by: step) {
+                if nearRail[i] < 0 { nearRail[i] = network.isNearRail(samples[i].point, within: 30) ? 1 : 0 }
+                on += Int(nearRail[i])
+                n += 1
+            }
+            return n > 0 ? Double(on) / Double(n) : 0
+        }
         var frames: [Frame] = []
         var start = 0, routeLow = 0, routeHigh = 0
         let last = samples.count - 1
@@ -150,7 +235,7 @@ enum ModeDecoder {
             routeHigh = max(routeHigh, end)
             while routeHigh < last && times[routeHigh + 1] <= center + radius { routeHigh += 1 }
 
-            let score: [TransportMode: Double]
+            var score: [TransportMode: Double]
             var confidenceLimit = sparse ? 0.35 : 1.0
             if gap {
                 let mode = ActivityClassifier.silentMode(distance: Geo.distance(samples[start], samples[end]),
@@ -183,7 +268,28 @@ enum ModeDecoder {
                     evidence[.subway, default: 0] += (1 - local.share(.walking)) * platform
                     if rail <= 0.35 { confidenceLimit = 0.35 }
                 }
+                if let transit = context.transit, !transit.isEmpty {
+                    let share = railShare(routeLow, routeHigh, transit)
+                    applyCorridor(&evidence, share: share, speed: local.p85Speed)
+                }
                 score = evidence
+            }
+            // A remembered correction for this stretch of road or rail (either direction).
+            if let prior {
+                let mid = samples[(start + end) / 2].point
+                let speed = gap ? Geo.distance(samples[start], samples[end]) / max(1, duration)
+                    : track.features(start...end).p85Speed
+                let priors = prior(mid, speed)
+                let original = score
+                for (mode, raw) in priors {
+                    // Strong but bounded: a fresh correction lifts its mode just past the best rival that was not
+                    // remembered too (so between two remembered modes the evidence still decides), and the lift
+                    // fades with age until the evidence wins again.
+                    let bonus = gap ? raw * 0.5 : raw
+                    let own = original[mode, default: 0]
+                    let rival = original.filter { priors[$0.key] == nil && $0.key != .unknown }.values.max() ?? 0
+                    score[mode] = max(own * (1 + bonus), rival * (0.6 + 0.6 * bonus)) + 0.05 * bonus
+                }
             }
             frames.append(Frame(start: start, end: end, duration: duration, scores: score,
                                 confidenceLimit: confidenceLimit))

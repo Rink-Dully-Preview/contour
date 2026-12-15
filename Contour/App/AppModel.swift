@@ -17,6 +17,8 @@ final class AppModel {
     private(set) var storeID = UUID()
     private(set) var fog: FogStore
     var live = LiveStatus()
+    /// The newest filtered fix, for "distance from here" (nil until a fix arrives while recording).
+    private(set) var lastFix: GeoPoint?
     var authorization: CLAuthorizationStatus = .notDetermined
     var photosAuthorized = PhotoMatcher.isAuthorized
     var healthConnected = UserDefaults.standard.bool(forKey: AppSettings.healthRequested)
@@ -37,6 +39,7 @@ final class AppModel {
     @ObservationIgnored private(set) var learner: PlaceLearner
     @ObservationIgnored private(set) var recorder: TimelineRecorder
     @ObservationIgnored private(set) var exporter: Exporter
+    @ObservationIgnored private(set) var routes: RouteMemoryStore
     @ObservationIgnored private var filter = KalmanFilter2D()
     private let log = Logger(subsystem: "app.contour", category: "app")
 
@@ -52,6 +55,7 @@ final class AppModel {
         self.learner = learner
         recorder = TimelineRecorder(context: container.mainContext, learner: learner)
         exporter = Exporter(context: container.mainContext)
+        routes = RouteMemoryStore(context: container.mainContext)
         fog = FogStore(persistent: !demo)
         wire()
         if demo { loadDemo() }
@@ -65,20 +69,34 @@ final class AppModel {
     }
 
     var context: ModelContext { container.mainContext }
-    var editor: TimelineEditor { TimelineEditor(context: context, learner: learner) }
+    var editor: TimelineEditor { TimelineEditor(context: context, learner: learner, routes: routes) }
 
     private func wire() {
         location.onLocations = { [weak self] locations in self?.handle(locations) }
-        location.onVisit = { [weak self] _ in self?.recorder.processTail() }
+        location.onVisit = { [weak self] visit in self?.recorder.ingest(visit: visit) }
         location.onAuthorizationChange = { [weak self] status in self?.authorization = status }
         location.onPowerStateChange = { [weak self] state in self?.live.powerState = state }
+        location.isNearTransit = { [weak self] point in
+            self?.classifierContext().nearStation(point, within: 250) ?? false
+        }
+        motion.onActivityChange = { [weak self] hint in
+            guard let self else { return }
+            self.location.motionChanged(hint, confidence: self.motion.confidence)
+        }
         authorization = location.authorization
         configureRecorder()
     }
 
+    /// What the classifier knows besides the fixes: MapKit stations seen so far, the bundled rail network
+    /// (corridors, stations, line names) and the routes the person corrected.
+    func classifierContext(isMountainDay: Bool = false) -> ClassifierContext {
+        var context = stations.classifierContext(isMountainDay: isMountainDay)
+        context.transit = TransitNetwork.bundled
+        return context.with(memory: routes.memory())
+    }
+
     private func configureRecorder() {
-        let stations = self.stations
-        recorder.classifierContext = { stations.classifierContext() }
+        recorder.classifierContext = { [weak self] in self?.classifierContext() ?? ClassifierContext() }
         recorder.onLive = { [weak self] status in
             guard let self else { return }
             var next = status
@@ -98,6 +116,12 @@ final class AppModel {
 
     func bootstrap() {
         BackgroundRefresh.register { [weak self] in self?.backgroundRefresh() }
+        // Decode the bundled rail network off the main thread before the first trip needs it.
+        Task.detached(priority: .utility) { _ = TransitNetwork.bundled }
+        if !isDemo {
+            // Older builds could store 0 s / 0 m trips and split stays; fold them once, quietly.
+            editor.repairGhosts(from: Date().addingTimeInterval(-60 * 86_400), to: Date())
+        }
         if trackingEnabled && !isDemo { startSensors() }
         BackgroundRefresh.schedule()
     }
@@ -137,15 +161,17 @@ final class AppModel {
         authorization = location.authorization
         photosAuthorized = PhotoMatcher.isAuthorized
         if !isDemo {
+            location.resume()
             recorder.processTail()
             Task { await fog.resolveLocalities() }
+            Task { await retryNaming() }
         }
     }
 
     func sceneEnteredBackground() {
         guard !isDemo else { return }
         recorder.flushExplored()
-        try? context.save()
+        recorder.flush()
         fog.save()
         exporter.runScheduledExportIfDue()
         BackgroundRefresh.schedule()
@@ -153,6 +179,7 @@ final class AppModel {
 
     func backgroundRefresh() {
         guard !isDemo else { return }
+        location.resume()
         recorder.flushExplored()
         recorder.processTail()
         exporter.runScheduledExportIfDue()
@@ -171,6 +198,7 @@ final class AppModel {
         learner = PlaceLearner(context: container.mainContext)
         recorder = TimelineRecorder(context: container.mainContext, learner: learner)
         exporter = Exporter(context: container.mainContext)
+        routes = RouteMemoryStore(context: container.mainContext)
         fog = FogStore(persistent: !on)
         filter = KalmanFilter2D()
         configureRecorder()
@@ -219,6 +247,7 @@ final class AppModel {
             guard let smooth = filter.process(raw, accelerationVariance: q) else { continue }
             location.observe(filtered: smooth)
             recorder.ingest(smooth)
+            lastFix = smooth.point
             live.speed = max(0, smooth.speed)
             live.altitude = smooth.altitude
         }
@@ -228,10 +257,7 @@ final class AppModel {
     func enrich(_ items: [TimelineItem]) async {
         for item in items {
             if item.isVisit && item.place == nil {
-                if let candidate = await namer.name(for: item.center, radius: item.radius), item.place == nil {
-                    learner.createPlace(for: item, name: candidate.name, category: candidate.category,
-                                        source: candidate.source, locality: candidate.locality)
-                }
+                await name(item)
             }
             if item.isTrip && item.mode.isMotorised {
                 if let a = item.leadIn { await stations.prefetch(around: a) }
@@ -263,14 +289,68 @@ final class AppModel {
             if learner.attach(item) != nil { continue }
             guard lookups < limit else { break }
             lookups += 1
-            if let candidate = await namer.name(for: item.center, radius: item.radius), item.place == nil {
-                learner.createPlace(for: item, name: candidate.name, category: candidate.category,
-                                    source: candidate.source, locality: candidate.locality)
-            }
+            await name(item)
             if lookups % 20 == 0 { try? context.save() }
             try? await Task.sleep(for: .milliseconds(250))
         }
         try? context.save()
+    }
+
+    /// Names one unnamed visit: a known place first, then a lookup. A failure is recorded on the visit (shown
+    /// in its detail) and retried later with a growing pause, instead of being forgotten.
+    func name(_ item: TimelineItem) async {
+        guard item.isVisit, item.place == nil else { return }
+        if learner.attach(item) != nil {
+            item.namingFailure = nil
+            return
+        }
+        let result = await namer.name(for: item.center, radius: item.radius)
+        item.namingAttempts += 1
+        item.namingAttemptedAt = Date()
+        guard item.place == nil else { return }
+        if let candidate = result.candidate {
+            learner.createPlace(for: item, name: candidate.name, category: candidate.category,
+                                source: candidate.source, locality: candidate.locality)
+            item.namingFailure = nil
+        } else {
+            item.namingFailure = result.failure
+        }
+    }
+
+    /// Asks again for visits of the last 30 days that still have no name: at most 20 per call, each after a
+    /// pause that doubles with every attempt (5 min, 10 min, … up to a day), five attempts at most.
+    func retryNaming() async {
+        let now = Date()
+        let since = now.addingTimeInterval(-30 * 86_400)
+        let visitRaw = SegmentDraft.Kind.visit.rawValue
+        let descriptor = FetchDescriptor<TimelineItem>(predicate: #Predicate {
+            $0.kindRaw == visitRaw && $0.isClosed == true && $0.startDate > since
+        }, sortBy: [SortDescriptor(\.startDate, order: .reverse)])
+        let due = ((try? context.fetch(descriptor)) ?? []).filter { item in
+            guard item.place == nil, item.namingAttempts < 5 else { return false }
+            let wait = min(86_400, 300 * pow(2, Double(item.namingAttempts)))
+            return item.namingAttemptedAt.map { now.timeIntervalSince($0) >= wait } ?? true
+        }
+        for item in due.prefix(20) {
+            await name(item)
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        if !due.isEmpty { try? context.save() }
+    }
+
+    // MARK: Debug traces
+
+    /// The stored fixes and items of a stretch of time, for Settings → Debug → Export Raw Samples (JSON).
+    func rawTrace(from start: Date, to end: Date) -> RawTrace {
+        let samples = context.samples(from: start, to: end).map(\.geoSample)
+        let items = context.items(from: start, to: end).map {
+            RawTrace.Item(kind: $0.kind, mode: $0.mode, start: $0.startDate, end: $0.endDate, distance: $0.distance,
+                          confidence: $0.confidence, title: $0.title, isUserEdited: $0.isUserEdited,
+                          isClosed: $0.isClosed)
+        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return RawTrace(exportedAt: Date(), appVersion: version, timeZone: TimeZone.current.identifier, note: nil,
+                        samples: samples, items: items)
     }
 
     func attachPhotos(recentDays: Int) {

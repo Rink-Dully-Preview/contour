@@ -110,17 +110,27 @@ struct CameraFraming: Equatable, Sendable {
             maxY = midY + minimumHeight / 2
         }
 
+        // The search below evaluates every point about 3,600 times. Frozen copies, plain index loops and the trig
+        // worked out once keep that cheap in debug builds too (the generic iteration and boxed captures took seconds
+        // on a simulator); the arithmetic is unchanged.
+        let px: [Double] = xs, py: [Double] = ys, pz: [Double] = zs
+        let count = py.count
+        let sinPhi = sin(phi), cosPhi = cos(phi)
+        let halfWidth = window.halfWidth * a * t
+
         /// Screen rows of the highest and lowest points, or nil if a point is behind the camera.
         func rows(_ d: Double, _ c: Double) -> (top: Double, bottom: Double)? {
             var top = -Double.infinity, bottom = Double.infinity
             let z0 = groundZ(c)
-            for i in ys.indices {
-                let y = ys[i] - c, z = zs[i] - z0
-                let depth = y * sin(phi) + d - z * cos(phi)
+            var i = 0
+            while i < count {
+                let y = py[i] - c, z = pz[i] - z0
+                let depth = y * sinPhi + d - z * cosPhi
                 guard depth > 1 else { return nil }
-                let v = (y * cos(phi) + z * sin(phi)) / (depth * t)
+                let v = (y * cosPhi + z * sinPhi) / (depth * t)
                 top = max(top, v)
                 bottom = min(bottom, v)
+                i += 1
             }
             return (top, bottom)
         }
@@ -139,10 +149,12 @@ struct CameraFraming: Equatable, Sendable {
         }
         func fitsAcross(_ d: Double, _ c: Double) -> Bool {
             let z0 = groundZ(c)
-            for i in xs.indices {
-                let depth = (ys[i] - c) * sin(phi) + d - (zs[i] - z0) * cos(phi)
+            var i = 0
+            while i < count {
+                let depth = (py[i] - c) * sinPhi + d - (pz[i] - z0) * cosPhi
                 guard depth > 0 else { return false }
-                if abs(xs[i] - midX) > window.halfWidth * a * t * depth { return false }
+                if abs(px[i] - midX) > halfWidth * depth { return false }
+                i += 1
             }
             return true
         }

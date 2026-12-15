@@ -73,19 +73,45 @@ struct SegmentFeatures: Equatable, Sendable {
 
 }
 
-/// Things outside the samples that help: nearby rail stations, a mountain day.
+/// Things outside the samples that help: nearby rail stations, a mountain day, the person's own corrections and
+/// the bundled rail network.
 struct ClassifierContext {
     /// Metres from a point to the nearest rail or subway station, nil when unknown.
     var stationDistance: ((GeoPoint) -> Double?)?
     var isMountainDay = false
+    /// Learned routes (`RouteMemory.prior`): extra support per mode for a frame at a point moving at a speed.
+    var routePrior: ((GeoPoint, Double) -> [TransportMode: Double])?
+    /// Bundled rail and subway lines with their stations, for corridor evidence and line names.
+    var transit: TransitNetwork?
 
-    init(stationDistance: ((GeoPoint) -> Double?)? = nil, isMountainDay: Bool = false) {
+    init(stationDistance: ((GeoPoint) -> Double?)? = nil, isMountainDay: Bool = false,
+         routePrior: ((GeoPoint, Double) -> [TransportMode: Double])? = nil, transit: TransitNetwork? = nil) {
         self.stationDistance = stationDistance
         self.isMountainDay = isMountainDay
+        self.routePrior = routePrior
+        self.transit = transit
+    }
+
+    /// The same context with route memory attached.
+    func with(memory: RouteMemory, now: Date = Date()) -> ClassifierContext {
+        guard !memory.isEmpty else { return self }
+        var c = self
+        c.routePrior = { point, speed in memory.prior(at: point, speed: speed, now: now) }
+        return c
+    }
+
+    /// Metres to the nearest station known from either source (MapKit's, or the bundled network's).
+    func stationMeters(_ p: GeoPoint) -> Double? {
+        switch (stationDistance?(p), transit?.stationDistance(p)) {
+        case let (a?, b?): return min(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        default: return nil
+        }
     }
 
     func nearStation(_ p: GeoPoint, within meters: Double = 350) -> Bool {
-        guard let d = stationDistance?(p) else { return false }
+        guard let d = stationMeters(p) else { return false }
         return d <= meters
     }
 }
@@ -139,9 +165,9 @@ enum ActivityClassifier {
 
     static func railSupport(_ f: SegmentFeatures, start: GeoPoint?, end: GeoPoint?,
                             context: ClassifierContext) -> Double {
-        guard let stationDistance = context.stationDistance else { return 0 }
+        guard context.stationDistance != nil || context.transit != nil else { return 0 }
         func proximity(_ point: GeoPoint) -> Double {
-            guard let distance = stationDistance(point) else { return 0 }
+            guard let distance = context.stationMeters(point) else { return 0 }
             return Stats.clamp((350 - distance) / 280, 0, 1)
         }
         // Station approaches and repeated station dwells matter more than a single nearby endpoint.
@@ -155,9 +181,25 @@ enum ActivityClassifier {
         guard duration >= 45, distance >= 500 else { return nil }
         let speed = distance / duration
         if distance >= 45_000 && speed >= 55 { return .airplane }
-        if speed >= 3, speed <= 30, let start, let end,
-           context.nearStation(start, within: 250), context.nearStation(end, within: 250) { return .subway }
+        guard speed >= 3, speed <= 30, let start, let end else { return nil }
+        // Both ends on one bundled line: that line's kind (an above-ground train with the app suspended, or a
+        // subway under ground).
+        if let line = context.transit?.line(connecting: start, end, within: 300) { return line.kind.mode }
+        if context.nearStation(start, within: 250), context.nearStation(end, within: 250) { return .subway }
         return nil
+    }
+
+    /// The best guess for a silence covered faster than walking that `silentMode` could not place: a line that
+    /// joins both ends, else unknown (shown as an estimated "Trip").
+    static func impliedMode(distance: Double, duration: TimeInterval, start: GeoPoint, end: GeoPoint,
+                            context: ClassifierContext) -> TransportMode {
+        guard duration > 0 else { return .unknown }
+        let speed = distance / duration
+        if distance >= 45_000 && speed >= 55 { return .airplane }
+        if speed >= 2.5, speed <= 35, let line = context.transit?.line(connecting: start, end, within: 400) {
+            return line.kind.mode
+        }
+        return .unknown
     }
 
     static func evidence(local f: SegmentFeatures, route r: SegmentFeatures,

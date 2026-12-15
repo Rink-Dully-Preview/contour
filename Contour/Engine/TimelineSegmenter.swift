@@ -22,20 +22,53 @@ struct SegmentDraft: Equatable, Sendable {
     var leadOut: GeoPoint?
     /// "Chairlift" or "Gondola" for lift legs.
     var detail: String?
+    /// The line crosses a silence with no fixes; `estimatedDistance` is how much of `stats.distance` that is.
+    var hasEstimatedSegments = false
+    var estimatedDistance = 0.0
+    /// Other likely modes, best first (the decoder's ranking), for the one-tap mode strip.
+    var modeCandidates: [TransportMode] = []
+    /// A named transit line ("Odakyu Line") matched against the bundled corridor index.
+    var routeName: String?
+    var routeConfidence = 0.0
 }
 
 struct SegmenterConfig: Sendable {
+    /// A fix this close to the stay's centre (plus half its accuracy) joins the stay.
     var visitRadius = 75.0
+    /// Hysteresis: a still fix out to this much further than `visitRadius` keeps the stay alive without moving its
+    /// centre, and a stay only ends once fixes have been outside for `exitDwell` and two fixes in a row. A moving
+    /// fix (walking out of the door) ends it at the visit radius.
+    var exitMargin = 40.0
+    var exitDwell: TimeInterval = 45
     var minimumVisitDuration: TimeInterval = 4 * 60
     /// After a silent gap of `silentGapDuration`, a fix this close still counts as the same stay.
     var silentGapStayDistance = 250.0
     var silentGapDuration: TimeInterval = 300
+    /// A silence at least this long, covered at no more than `silentStaySpeed`, was spent somewhere: it is a stay
+    /// at the last fix before it, never a walk.
+    var silentStayDuration: TimeInterval = 15 * 60
+    var silentStaySpeed = 0.5
     var mergeVisitDistance = 120.0
     var mergeTripMaxDuration: TimeInterval = 150
     var mergeTripMaxDistance = 220.0
-    /// A corroborated silence at a stay boundary can become a leg (subway, flight).
-    var gapLegMinimumDistance = 600.0
-    var gapLegMinimumDuration: TimeInterval = 100
+    /// Two stays at one place merge when everything between them stayed this close and showed no movement
+    /// (indoor GPS drift, however long it wandered).
+    var driftExcursionDistance = 250.0
+    /// A trip that covers less than this, or lasts less than `ghostTripDuration` near a visit, is GPS drift: its
+    /// fixes are folded into the neighbouring visit.
+    var ghostTripDistance = 25.0
+    var ghostTripDuration: TimeInterval = 30
+    /// A silence at a stay boundary longer than this and further than `gapLegMinimumDistance` gets a leg of its
+    /// own: a transit or flight leg when it was covered faster than `gapLegMinimumSpeed`, otherwise a short
+    /// estimated connector (the move happened at some point in the silence).
+    var gapLegMinimumDistance = 250.0
+    var gapLegMinimumDuration: TimeInterval = 90
+    var gapLegMinimumSpeed = 1.6
+    /// When a silence shows no sign of when the move happened, it is assumed to take its distance at this speed.
+    var assumedTravelSpeed = 8.0
+    /// A boundary with a silence at least this long is placed by estimate (when the person probably left or
+    /// arrived), not at the next fix.
+    var boundarySilence: TimeInterval = 120
     var maximumAccuracy = 250.0
     /// Fixes at or below this speed (m/s) count as standing still when trimming a stay.
     var slowSpeed = 0.8
@@ -52,7 +85,8 @@ enum TimelineSegmenter {
             .sorted { $0.timestamp < $1.timestamp }
         guard !samples.isEmpty else { return [] }
 
-        let stays = mergeStays(detectStays(samples, config), samples, config)
+        let detected = addSilentStays(detectStays(samples, config), samples, config)
+        let stays = mergeStays(detected, samples, config)
         var drafts: [SegmentDraft] = []
         var cursor = 0
         for stay in stays {
@@ -65,55 +99,48 @@ enum TimelineSegmenter {
         if cursor < samples.count {
             drafts += tripDrafts(Array(samples[cursor...]), context: context)
         }
-        return stitch(insertBoundaryGaps(drafts, config: config, context: context))
+        drafts = mergeAdjacentVisits(foldGhostTrips(drafts, config), config)
+        var out = stitch(insertBoundaryGaps(drafts, config: config, context: context), config: config)
+        // Stitching can shrink a trip to nothing; fold again so no 0 s / 0 m trip survives.
+        let refolded = mergeAdjacentVisits(foldGhostTrips(out, config), config)
+        if refolded.count != out.count { out = stitch(refolded, config: config) }
+        return nameLines(out, context: context)
     }
 
-    /// A silence between two items that covers real distance (the subway between two visits) becomes a leg.
-    static func insertBoundaryGaps(_ drafts: [SegmentDraft], config: SegmenterConfig,
-                                   context: ClassifierContext) -> [SegmentDraft] {
-        var out: [SegmentDraft] = []
-        for d in drafts {
-            if let prev = out.last, let a = prev.samples.last, let b = d.samples.first {
-                let dt = b.timestamp.timeIntervalSince(a.timestamp)
-                if dt >= config.gapLegMinimumDuration, (prev.kind == .visit || d.kind == .visit) {
-                    let distance = Geo.distance(a, b)
-                    let surrounding = Array(prev.samples.suffix(32)) + Array(d.samples.prefix(8))
-                    let cadence = ModeTrack(surrounding).typicalInterval
-                    if distance >= config.gapLegMinimumDistance,
-                       let mode = ActivityClassifier.silentMode(distance: distance, duration: dt,
-                                                                start: a.point, end: b.point, context: context),
-                       mode == .airplane || (cadence > 0 && cadence <= 25 && dt >= 6 * cadence) {
-                        out.append(gapLeg(from: a, to: b, mode: mode))
-                    }
-                }
+    /// The line each transit trip rode (issue #9), from the bundled network: shown only above a confidence
+    /// threshold, so a wrong name is never shown. A confident match also settles train against subway.
+    static func nameLines(_ drafts: [SegmentDraft], context: ClassifierContext, threshold: Double = 0.6) -> [SegmentDraft] {
+        guard let network = context.transit, !network.isEmpty else { return drafts }
+        return drafts.map { d in
+            guard d.kind == .trip, d.mode.isTransit else { return d }
+            var points = d.samples.map(\.point)
+            if let l = d.leadIn { points.insert(l, at: 0) }
+            if let o = d.leadOut { points.append(o) }
+            let found = d.samples.isEmpty
+                ? d.leadIn.flatMap { a in d.leadOut.flatMap { b in network.match(silentFrom: a, to: b) } }
+                : network.match(points: points, mode: d.mode, stops: TransitNetwork.stops(in: d.samples))
+            guard let match = found, match.confidence >= threshold else { return d }
+            var named = d
+            named.routeName = match.name
+            named.routeConfidence = match.confidence
+            if match.confidence >= 0.75, d.mode != .bus, match.kind.mode != .bus { named.mode = match.kind.mode }
+            if d.samples.isEmpty, let a = d.leadIn, let b = d.leadOut,
+               let track = network.path(on: match.lineID, from: a, to: b) {
+                // A silent leg follows the track instead of a straight line: its length is the ride's.
+                named.stats.distance = Geo.pathLength(track)
+                named.estimatedDistance = named.stats.distance
             }
-            out.append(d)
+            return named
         }
-        return out
     }
 
-    /// Makes the timeline continuous (each item ends where the next begins) and fills in lead-ins and stats.
-    static func stitch(_ input: [SegmentDraft]) -> [SegmentDraft] {
-        var drafts = mergeSameModeTrips(input)
-        guard !drafts.isEmpty else { return drafts }
-        for i in drafts.indices {
-            if i + 1 < drafts.count { drafts[i].end = max(drafts[i].start, drafts[i + 1].start) }
-            if i > 0 {
-                let prev = drafts[i - 1]
-                drafts[i].leadIn = prev.kind == .visit
-                    ? prev.center : prev.samples.last?.point ?? prev.leadOut ?? prev.leadIn
-            }
-            let lead = drafts[i].kind == .trip ? drafts[i].leadIn : nil
-            drafts[i].stats = ItemStats.compute(samples: drafts[i].samples, start: drafts[i].start,
-                                                end: drafts[i].end, leadIn: lead, leadOut: drafts[i].leadOut)
-            if drafts[i].kind == .trip {
-                var pts = drafts[i].samples.map(\.point)
-                if let l = lead { pts.insert(l, at: 0) }
-                if drafts[i].samples.isEmpty, let o = drafts[i].leadOut { pts.append(o) }
-                drafts[i].center = Geo.point(along: pts, at: 0.5) ?? drafts[i].center
-            }
-        }
-        return drafts
+    // MARK: Stays
+
+    /// Whether a fix shows the person moving (Doppler speed or CoreMotion), as opposed to drifting.
+    static func isMoving(_ s: GeoSample, _ c: SegmenterConfig) -> Bool {
+        if s.speed > c.slowSpeed && s.motion != .stationary { return true }
+        return [.walking, .running, .cycling, .automotive].contains(s.motion) && s.motionConfidence >= 0.5
+            && s.speed != 0
     }
 
     static func detectStays(_ s: [GeoSample], _ c: SegmenterConfig) -> [StayRange] {
@@ -126,14 +153,20 @@ enum TimelineSegmenter {
             var cx = 0.0, cy = 0.0
             var lastInside = i
             var misses = 0
+            var outsideSince: Date?
             var k = i + 1
             while k < n {
                 let (x, y) = proj.project(s[k].point)
                 let d = hypot(x - cx, y - cy)
                 let gap = s[k].timestamp.timeIntervalSince(s[k - 1].timestamp)
-                var limit = c.visitRadius + min(s[k].horizontalAccuracy, 100) * 0.5
-                if gap >= c.silentGapDuration { limit = max(limit, c.silentGapStayDistance) }
-                if d <= limit {
+                var entry = c.visitRadius + min(s[k].horizontalAccuracy, 100) * 0.5
+                var exit = entry + c.exitMargin
+                if gap >= c.silentGapDuration {
+                    entry = max(entry, c.silentGapStayDistance)
+                    exit = max(exit, entry)
+                }
+                let moving = isMoving(s[k], c)
+                if d <= entry {
                     sumX += x
                     sumY += y
                     count += 1
@@ -141,9 +174,17 @@ enum TimelineSegmenter {
                     cy = sumY / count
                     lastInside = k
                     misses = 0
+                    outsideSince = nil
+                } else if d <= exit && !moving {
+                    // Drift in the hysteresis band keeps the stay alive but does not pull its centre.
+                    lastInside = k
+                    misses = 0
+                    outsideSince = nil
                 } else {
                     misses += 1
-                    if misses > 2 || s[k].timestamp.timeIntervalSince(s[lastInside].timestamp) > 90 { break }
+                    let since = outsideSince ?? s[k].timestamp
+                    outsideSince = since
+                    if misses >= 2 && (moving || s[k].timestamp.timeIntervalSince(since) >= c.exitDwell) { break }
                 }
                 k += 1
             }
@@ -156,6 +197,28 @@ enum TimelineSegmenter {
             }
         }
         return stays
+    }
+
+    /// A long silence covered at less than walking pace was spent somewhere, even when too few fixes came
+    /// before it to make a stay (the phone went to sleep soon after arriving): it becomes a stay at the fixes
+    /// just before it, so the night is a visit, never an eleven-hour walk.
+    static func addSilentStays(_ stays: [StayRange], _ s: [GeoSample], _ c: SegmenterConfig) -> [StayRange] {
+        guard s.count > 1 else { return stays }
+        var out = stays
+        for k in 1..<s.count {
+            let gap = s[k].timestamp.timeIntervalSince(s[k - 1].timestamp)
+            guard gap >= c.silentStayDuration, Geo.distance(s[k - 1], s[k]) / gap <= c.silentStaySpeed else { continue }
+            // Already a stay across it, ending at its start (stitching extends it) or starting at its end
+            // (stitching moves its start back to the estimated arrival).
+            if out.contains(where: { ($0.start <= k - 1 && $0.end >= k - 1) || $0.start == k }) { continue }
+            var j = k - 1
+            while j > 0, Geo.distance(s[j - 1], s[k - 1]) <= c.visitRadius, s[j - 1].speed <= c.slowSpeed,
+                  !out.contains(where: { $0.end == j - 1 }) {
+                j -= 1
+            }
+            out.append(StayRange(start: j, end: k - 1))
+        }
+        return out.sorted { $0.start < $1.start }
     }
 
     /// The walk in and the walk out belong to the trips: a stay runs from its first to its last slow fix,
@@ -174,17 +237,24 @@ enum TimelineSegmenter {
         return StayRange(start: f, end: l)
     }
 
-    /// Two stays close together with only a short wander between them are one visit.
+    /// Two stays close together are one visit when only a short wander separates them, or when everything
+    /// between them was drift: it stayed near the place and nothing in it showed movement.
     static func mergeStays(_ stays: [StayRange], _ s: [GeoSample], _ c: SegmenterConfig) -> [StayRange] {
         var out: [StayRange] = []
         for stay in stays {
             if let last = out.last {
+                guard stay.start > last.end else {
+                    out[out.count - 1].end = max(last.end, stay.end)
+                    continue
+                }
                 let wander = s[stay.start].timestamp.timeIntervalSince(s[last.end].timestamp)
                 let path = Geo.pathLength(s[last.end...stay.start].map(\.point))
                 let a = Geo.weightedCentroid(Array(s[last.start...last.end]))
                 let b = Geo.weightedCentroid(Array(s[stay.start...stay.end]))
+                let between = Array(s[(last.end + 1)..<stay.start])
                 if Geo.distance(a, b) < c.mergeVisitDistance
-                    && (wander < c.mergeTripMaxDuration || path < c.mergeTripMaxDistance) {
+                    && (wander < c.mergeTripMaxDuration || path < c.mergeTripMaxDistance
+                        || isDrift(between, around: Geo.interpolate(a, b, 0.5), c)) {
                     out[out.count - 1].end = stay.end
                     continue
                 }
@@ -193,6 +263,241 @@ enum TimelineSegmenter {
         }
         return out
     }
+
+    /// Fixes that never went far from `center` and never showed the person moving.
+    static func isDrift(_ fixes: [GeoSample], around center: GeoPoint, _ c: SegmenterConfig) -> Bool {
+        guard fixes.allSatisfy({ Geo.distance($0.point, center) <= c.driftExcursionDistance }) else { return false }
+        return !hasMovementEvidence(fixes, c)
+    }
+
+    /// Moving fixes for at least 30 s, or a stretch of 20 s or more covered at walking pace (net displacement,
+    /// so GPS jitter between dense fixes does not count).
+    static func hasMovementEvidence(_ fixes: [GeoSample], _ c: SegmenterConfig) -> Bool {
+        guard fixes.count >= 2 else { return fixes.contains { isMoving($0, c) && $0.speed > 1.5 } }
+        var movingTime = 0.0
+        for k in 1..<fixes.count where isMoving(fixes[k], c) {
+            let dt = fixes[k].timestamp.timeIntervalSince(fixes[k - 1].timestamp)
+            if dt <= 30 { movingTime += dt }
+        }
+        if movingTime >= 30 { return true }
+        var a = 0
+        for b in 1..<fixes.count {
+            while a < b && fixes[b].timestamp.timeIntervalSince(fixes[a].timestamp) > 60 { a += 1 }
+            let dt = fixes[b].timestamp.timeIntervalSince(fixes[a].timestamp)
+            guard dt >= 20 else { continue }
+            // Consecutive fixes no more than 30 s apart: a real track, not two drifted fixes minutes apart.
+            let dense = (a..<b).allSatisfy { fixes[$0 + 1].timestamp.timeIntervalSince(fixes[$0].timestamp) <= 30 }
+            if dense && Geo.distance(fixes[a], fixes[b]) / dt >= 0.9 { return true }
+        }
+        return false
+    }
+
+    // MARK: Ghost trips and split visits
+
+    /// A trip that goes nowhere next to a visit: under `ghostTripDistance` of path, or under
+    /// `ghostTripDuration`, or every fix near the visit with no sign of movement.
+    static func isGhost(_ trip: SegmentDraft, beside visit: SegmentDraft, _ c: SegmenterConfig) -> Bool {
+        guard trip.kind == .trip, visit.kind == .visit, !trip.samples.isEmpty else { return false }
+        let path = Geo.pathLength(trip.samples.map(\.point))
+        let reach = trip.samples.map { Geo.distance($0.point, visit.center) }.max() ?? 0
+        let duration = (trip.samples.last?.timestamp ?? trip.end).timeIntervalSince(trip.samples[0].timestamp)
+        if path < c.ghostTripDistance && reach <= c.driftExcursionDistance { return true }
+        if duration < c.ghostTripDuration && reach <= c.driftExcursionDistance
+            && !trip.samples.contains(where: { isMoving($0, c) && $0.speed > 2.5 }) { return true }
+        return reach <= visit.radius + c.visitRadius + c.exitMargin && !hasMovementEvidence(trip.samples, c)
+    }
+
+    /// Folds ghost trips into the visit beside them (the one before when both qualify).
+    static func foldGhostTrips(_ drafts: [SegmentDraft], _ c: SegmenterConfig) -> [SegmentDraft] {
+        guard drafts.contains(where: { $0.kind == .visit }) else { return drafts }
+        var out: [SegmentDraft] = []
+        var i = 0
+        while i < drafts.count {
+            let d = drafts[i]
+            if d.kind == .trip, !d.samples.isEmpty {
+                if let last = out.last, last.kind == .visit, isGhost(d, beside: last, c) {
+                    out[out.count - 1].samples += d.samples
+                    out[out.count - 1].end = max(last.end, d.end)
+                    i += 1
+                    continue
+                }
+                if i + 1 < drafts.count, drafts[i + 1].kind == .visit, isGhost(d, beside: drafts[i + 1], c) {
+                    var next = drafts[i + 1]
+                    next.samples = d.samples + next.samples
+                    next.start = min(d.start, next.start)
+                    out.append(next)
+                    i += 2
+                    continue
+                }
+            }
+            out.append(d)
+            i += 1
+        }
+        return out
+    }
+
+    /// Visits in a row at the same place (left next to each other once a ghost trip was folded) are one visit.
+    static func mergeAdjacentVisits(_ drafts: [SegmentDraft], _ c: SegmenterConfig) -> [SegmentDraft] {
+        var out: [SegmentDraft] = []
+        for d in drafts {
+            if let last = out.last, last.kind == .visit, d.kind == .visit,
+               Geo.distance(last.center, d.center) <= max(c.mergeVisitDistance, min(200, 0.75 * (last.radius + d.radius))) {
+                // The centre comes from the stays' own fixes, so folded drift does not pull it.
+                var merged = visitDraft(last.samples + d.samples)
+                let weight = Double(last.samples.count) / Double(max(1, last.samples.count + d.samples.count))
+                merged.center = Geo.interpolate(d.center, last.center, weight)
+                merged.start = min(last.start, d.start)
+                merged.end = max(last.end, d.end)
+                out[out.count - 1] = merged
+                continue
+            }
+            out.append(d)
+        }
+        return out
+    }
+
+    // MARK: Silences at stay boundaries
+
+    /// A silence next to a stay that covers real distance becomes a leg of its own: a transit or flight leg when
+    /// it was covered fast enough, otherwise a short estimated connector, so the silence itself stays a visit.
+    static func insertBoundaryGaps(_ drafts: [SegmentDraft], config: SegmenterConfig,
+                                   context: ClassifierContext) -> [SegmentDraft] {
+        var out: [SegmentDraft] = []
+        for d in drafts {
+            if let prev = out.last, let a = prev.samples.last, let b = d.samples.first,
+               prev.kind == .visit || d.kind == .visit {
+                let dt = b.timestamp.timeIntervalSince(a.timestamp)
+                if dt >= config.gapLegMinimumDuration, Geo.distance(a, b) >= config.gapLegMinimumDistance,
+                   let leg = silentLeg(from: a, to: b, before: prev, after: d, config: config, context: context) {
+                    out.append(leg)
+                }
+            }
+            out.append(d)
+        }
+        return out
+    }
+
+    static func silentLeg(from a: GeoSample, to b: GeoSample, before prev: SegmentDraft, after next: SegmentDraft,
+                          config c: SegmenterConfig, context: ClassifierContext) -> SegmentDraft? {
+        let dt = b.timestamp.timeIntervalSince(a.timestamp)
+        let distance = Geo.distance(a, b)
+        let speed = distance / dt
+        let surrounding = Array(prev.samples.suffix(32)) + Array(next.samples.prefix(8))
+        let cadence = ModeTrack(surrounding).typicalInterval
+        // Dense fixes around a hole: the hole is real (a tunnel, a suspended app), not a sparse recording.
+        let corroborated = cadence > 0 && cadence <= 25 && dt >= 6 * cadence
+        let motion = [a, b].contains { isMoving($0, c) }
+        if let mode = ActivityClassifier.silentMode(distance: distance, duration: dt, start: a.point, end: b.point,
+                                                    context: context),
+           mode == .airplane || corroborated || motion {
+            return gapLeg(from: a, to: b, mode: mode, confidence: 0.35)
+        }
+        if speed >= c.gapLegMinimumSpeed && (corroborated || motion || speed >= 4) {
+            let mode = ActivityClassifier.impliedMode(distance: distance, duration: dt, start: a.point, end: b.point,
+                                                      context: context)
+            return gapLeg(from: a, to: b, mode: mode, confidence: mode == .unknown ? 0 : 0.3)
+        }
+        // Slow, beside a trip that could have covered the hop itself within 20 minutes: no leg, the trip's
+        // estimated start or end takes it (stitching moves the boundary).
+        if prev.kind == .visit, next.kind == .trip, distance / max(1, typicalSpeed(next.samples)) <= 20 * 60 { return nil }
+        if prev.kind == .trip, next.kind == .visit, distance / max(1, typicalSpeed(prev.samples)) <= 20 * 60 { return nil }
+        // Slow: most of the silence was spent at a place. Nothing says when the move happened, so it is put
+        // next to the stay's far side at a typical city speed, as an estimated connector of unknown mode.
+        let travel = min(dt / 2, max(60, distance / c.assumedTravelSpeed))
+        let start = prev.kind == .visit ? b.timestamp.addingTimeInterval(-travel) : a.timestamp
+        var leg = gapLeg(from: a, to: b, mode: .unknown, confidence: 0)
+        leg.start = start
+        leg.end = start.addingTimeInterval(travel)
+        return leg
+    }
+
+    static func gapLeg(from a: GeoSample, to b: GeoSample, mode: TransportMode, confidence: Double = 0.35) -> SegmentDraft {
+        // Starts just after the last fix before the silence, so that fix stays with the item it belongs to.
+        let start = a.timestamp.addingTimeInterval(min(1, b.timestamp.timeIntervalSince(a.timestamp) / 2))
+        return SegmentDraft(kind: .trip, mode: mode, start: start, end: b.timestamp, samples: [],
+                     center: Geo.interpolate(a.point, b.point, 0.5), radius: 0,
+                     confidence: confidence, leadIn: a.point, leadOut: b.point, hasEstimatedSegments: true,
+                     estimatedDistance: Geo.distance(a, b))
+    }
+
+    // MARK: Stitching
+
+    /// Makes the timeline continuous (each item ends where the next begins) and fills in lead-ins and stats.
+    ///
+    /// Where a silence sits between a stay and a trip, the boundary is the estimated moment of leaving or
+    /// arriving (the trip's own speed over the hop), not the next fix, so the silence goes to the visit: an
+    /// evening walk home that stopped recording does not become a walk lasting all night.
+    static func stitch(_ input: [SegmentDraft], config c: SegmenterConfig = SegmenterConfig()) -> [SegmentDraft] {
+        var drafts = mergeSameModeTrips(input)
+        guard !drafts.isEmpty else { return drafts }
+        for i in 0..<(drafts.count - 1) {
+            let boundary = max(drafts[i].start, self.boundary(drafts[i], drafts[i + 1], c))
+            drafts[i].end = boundary
+            drafts[i + 1].start = boundary
+            if drafts[i + 1].end < boundary { drafts[i + 1].end = boundary }
+            if drafts[i].kind == .trip, !drafts[i].samples.isEmpty, drafts[i + 1].kind == .visit,
+               let last = drafts[i].samples.last,
+               drafts[i + 1].start.timeIntervalSince(last.timestamp) >= c.boundarySilence,
+               Geo.distance(last.point, drafts[i + 1].center) >= EstimatedGaps.minimumDistance {
+                // The arrival was not recorded: the line ends at the place, as an estimated stretch.
+                drafts[i].leadOut = drafts[i + 1].center
+            }
+        }
+        for i in drafts.indices {
+            if i > 0 {
+                let prev = drafts[i - 1]
+                drafts[i].leadIn = prev.kind == .visit
+                    ? prev.center : prev.leadOut ?? prev.samples.last?.point ?? prev.leadIn
+            }
+            let isTrip = drafts[i].kind == .trip
+            let lead = isTrip ? drafts[i].leadIn : nil
+            let out = isTrip ? drafts[i].leadOut : nil
+            drafts[i].stats = ItemStats.compute(samples: drafts[i].samples, start: drafts[i].start,
+                                                end: drafts[i].end, leadIn: lead, leadOut: out)
+            if isTrip {
+                let line = EstimatedGaps.line(samples: drafts[i].samples, start: drafts[i].start, end: drafts[i].end,
+                                              leadIn: lead, leadOut: out)
+                let all = drafts[i].samples.isEmpty
+                drafts[i].estimatedDistance = EstimatedGaps.estimatedDistance(
+                    points: line.points, times: line.times, hasLeadIn: lead != nil,
+                    hasLeadOut: out != nil && !all, allEstimated: all)
+                drafts[i].hasEstimatedSegments = all || drafts[i].estimatedDistance > 0
+                drafts[i].center = Geo.point(along: line.points, at: 0.5) ?? drafts[i].center
+            }
+        }
+        return drafts
+    }
+
+    /// When item `a` ends and `b` begins.
+    static func boundary(_ a: SegmentDraft, _ b: SegmentDraft, _ c: SegmenterConfig) -> Date {
+        if a.samples.isEmpty && a.kind == .trip { return a.end }
+        if b.samples.isEmpty && b.kind == .trip { return b.start }
+        guard let last = a.samples.last, let first = b.samples.first else { return b.start }
+        let silence = first.timestamp.timeIntervalSince(last.timestamp)
+        guard silence >= c.boundarySilence else { return b.start }
+        // Always strictly after the last fix of `a`, so each fix keeps its item.
+        if a.kind == .visit && b.kind == .trip {
+            let hop = Geo.distance(a.center, first.point)
+            let travel = min(silence / 2, hop / max(1, typicalSpeed(b.samples)))
+            return max(last.timestamp.addingTimeInterval(1), first.timestamp.addingTimeInterval(-travel))
+        }
+        if a.kind == .trip && b.kind == .visit {
+            let hop = Geo.distance(last.point, b.center)
+            let travel = min(silence / 2, hop / max(1, typicalSpeed(a.samples)))
+            return min(first.timestamp, last.timestamp.addingTimeInterval(max(1, travel)))
+        }
+        return b.start
+    }
+
+    /// Median Doppler speed while moving, or the implied speed between fixes when there is none.
+    static func typicalSpeed(_ samples: [GeoSample]) -> Double {
+        let moving = samples.map(\.speed).filter { $0 > 0.5 }
+        if moving.count >= 3 { return Stats.median(moving) }
+        guard let a = samples.first, let b = samples.last, b.timestamp > a.timestamp else { return 1.3 }
+        return max(1.3, Geo.pathLength(samples.map(\.point)) / b.timestamp.timeIntervalSince(a.timestamp))
+    }
+
+    // MARK: Drafts
 
     static func visitDraft(_ samples: [GeoSample]) -> SegmentDraft {
         let center = Geo.weightedCentroid(samples)
@@ -209,14 +514,10 @@ enum TimelineSegmenter {
             return skiLegs(samples, skiSegments)
         }
         return ModeDecoder.decode(samples, context: context).map { leg in
-            tripDraft(Array(samples[leg.range]), mode: leg.mode, confidence: leg.confidence)
+            var d = tripDraft(Array(samples[leg.range]), mode: leg.mode, confidence: leg.confidence)
+            d.modeCandidates = leg.candidates
+            return d
         }
-    }
-
-    static func gapLeg(from a: GeoSample, to b: GeoSample, mode: TransportMode) -> SegmentDraft {
-        SegmentDraft(kind: .trip, mode: mode, start: a.timestamp, end: b.timestamp, samples: [],
-                     center: Geo.interpolate(a.point, b.point, 0.5), radius: 0,
-                     confidence: 0.35, leadIn: a.point, leadOut: b.point)
     }
 
     static func skiLegs(_ piece: [GeoSample], _ segments: [SkiSegment]) -> [SegmentDraft] {
@@ -262,6 +563,8 @@ enum TimelineSegmenter {
                 last.samples += d.samples
                 last.end = d.end
                 last.confidence = (last.confidence + d.confidence) / 2
+                var seen = Set<TransportMode>()
+                last.modeCandidates = (last.modeCandidates + d.modeCandidates).filter { seen.insert($0).inserted }
                 out[out.count - 1] = last
             } else {
                 out.append(d)

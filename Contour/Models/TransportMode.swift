@@ -90,4 +90,21 @@ enum TransportMode: String, Codable, CaseIterable, Identifiable, Sendable {
     static var editable: [TransportMode] {
         [.walking, .running, .cycling, .driving, .bus, .train, .subway, .airplane, .skiing, .lift]
     }
+
+    /// The one-tap strip: the current mode first, then the decoder's ranked alternatives, then everyday modes,
+    /// at most `limit` with `.unknown` (shown as "?") always last.
+    static func quickPicks(current: TransportMode, candidates: [TransportMode], limit: Int = 6) -> [TransportMode] {
+        var out: [TransportMode] = []
+        func add(_ m: TransportMode) {
+            if m != .unknown && !out.contains(m) && out.count < limit - 1 { out.append(m) }
+        }
+        add(current)
+        candidates.forEach(add)
+        let everyday: [TransportMode] = current.isSki
+            ? [.skiing, .lift, .walking]
+            : [.walking, .train, .cycling, .bus, .driving, .subway, .running]
+        everyday.forEach(add)
+        out.append(.unknown)
+        return out
+    }
 }

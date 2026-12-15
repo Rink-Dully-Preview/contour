@@ -29,7 +29,7 @@ struct TimelineTab: View {
                         .padding(.bottom, 14)
                 }
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    TimelineRow(item: item, isFirst: index == 0, isLast: index == items.count - 1,
+                    TimelineRow(ui: ui, item: item, isFirst: index == 0, isLast: index == items.count - 1,
                                 isSelected: ui.selectedID == item.id, ns: ns) {
                         ui.expand(item, skiDay: isSkiDay)
                     }
@@ -61,6 +61,7 @@ struct TimelineTab: View {
 }
 
 struct TimelineRow: View {
+    @Bindable var ui: TimelineUIState
     let item: TimelineItem
     let isFirst: Bool
     let isLast: Bool
@@ -73,7 +74,7 @@ struct TimelineRow: View {
             Text(Theme.clock(item.startDate))
                 .font(Theme.num(11, .medium))
                 .monospacedDigit()
-                .foregroundStyle(isSelected ? Theme.primary : Theme.tertiary)
+                .foregroundStyle(isSelected ? Theme.primary : Theme.secondary)
                 .frame(width: 46, alignment: .leading)
                 .padding(.top, item.isVisit ? 17 : 15)
             Spine(item: item, isFirst: isFirst, isLast: isLast, isSelected: isSelected)
@@ -112,11 +113,22 @@ struct TimelineRow: View {
 
     private var visitContent: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.title)
-                .font(Theme.sans(17, .semibold))
-                .foregroundStyle(Theme.primary)
-                .lineLimit(1)
-                .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
+            if isSelected, item.place != nil {
+                // The selected visit's name opens its place screen (issue #8).
+                Button { ui.showPlace(item.place) } label: {
+                    HStack(spacing: 6) {
+                        visitTitle
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScale())
+                .accessibilityHint("Shows the place")
+            } else {
+                visitTitle
+            }
             HStack(spacing: 6) {
                 Text(Format.duration(item.duration)).font(Theme.num(12)).monospacedDigit()
                 if let locality = item.place?.locality {
@@ -132,20 +144,32 @@ struct TimelineRow: View {
         }
     }
 
+    private var visitTitle: some View {
+        Text(item.title)
+            .font(Theme.sans(17, .semibold))
+            .foregroundStyle(Theme.primary)
+            .lineLimit(1)
+            .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
+    }
+
     private var tripContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(item.title)
                     .font(Theme.sans(15, .semibold))
                     .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
                     .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
                 if item.confidence < 0.42 && !item.isUserEdited {
-                    Text("?").font(Theme.num(11, .bold)).foregroundStyle(Theme.tertiary)
+                    Text("?").font(Theme.num(11, .bold)).foregroundStyle(Theme.secondary)
+                        .accessibilityLabel("Low confidence")
                 }
             }
             HStack(spacing: 10) {
                 Text(Format.duration(item.duration))
-                Text(Format.distance(item.distance))
+                // "≈": part of the line crosses a silence and is estimated (issue #5).
+                Text((item.hasEstimatedSegments ? "≈ " : "") + Format.distance(item.distance))
                 if item.mode == .skiing {
                     Text("↓\(Int(item.elevationLoss.rounded())) m")
                 } else if item.averageSpeed > 0.5 {
@@ -155,6 +179,13 @@ struct TimelineRow: View {
             .font(Theme.num(12))
             .monospacedDigit()
             .foregroundStyle(Theme.secondary)
+            .contentTransition(.numericText())
+            if isSelected {
+                // One tap fixes the mode (issue #4); only the selected row grows, so the list never jumps.
+                ModeStrip(ui: ui, item: item)
+                    .padding(.top, 6)
+                    .transition(.opacity.combined(with: .offset(y: -4)))
+            }
         }
     }
 }

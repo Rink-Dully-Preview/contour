@@ -1,213 +1,160 @@
-import Charts
 import SwiftData
 import SwiftUI
 
-/// Wrapped: a minimal month or year in numbers.
 struct InsightsView: View {
-    enum Period: String, CaseIterable, Identifiable {
+    private enum Period: String, CaseIterable {
         case month, year
-        var id: String { rawValue }
+    }
+
+    private struct CacheKey: Hashable {
+        let period: Period
+        let start: Date
+        let today: Date
+        let calendar: Calendar
+        let store: UUID
+        let fogVersion: Int
+        let revision: Int
     }
 
     @Bindable var ui: TimelineUIState
     let isFull: Bool
     @Environment(\.modelContext) private var context
+    @Environment(AppModel.self) private var model
     @State private var period: Period = .month
     @State private var anchor = Date()
-    @State private var insights = PeriodInsights()
-    @State private var interval = DateInterval(start: Date(), duration: 1)
+    @State private var mode: TransportMode?
+    @State private var report = InsightReport()
+    @State private var cache: [CacheKey: InsightReport] = [:]
+    @State private var revision = 0
+    @State private var today = Date()
 
     var body: some View {
+        let calendar = Calendar.current
+        let interval = InsightAggregates.interval(containing: anchor, annual: annual, calendar: calendar)
+        let key = CacheKey(period: period, start: interval.start, today: calendar.startOfDay(for: today),
+                           calendar: calendar, store: model.storeID, fogVersion: model.fog.version, revision: revision)
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    PillSegment(selection: $period, options: Period.allCases) { $0.rawValue.capitalized }
-                    Spacer()
-                    Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 30, height: 30) }
-                    Button { move(1) } label: { Image(systemName: "chevron.right").frame(width: 30, height: 30) }
-                        .disabled(interval.end > Date())
-                        .opacity(interval.end > Date() ? 0.3 : 1)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.primary)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(Theme.sans(22, .semibold))
-                    HStack(alignment: .lastTextBaseline, spacing: 6) {
-                        CountUpTicker(value: insights.totalDistance / 1_000, format: { String(format: "%.1f", $0) },
-                                      font: Theme.num(46, .semibold))
-                        Text("km moved").font(Theme.num(13)).foregroundStyle(Theme.secondary)
+            VStack(alignment: .leading, spacing: 14) {
+                navigation(interval, calendar: calendar)
+                hero(interval)
+                InsightTrends(report: report, annual: annual)
+                InsightModeSplit(totals: report.summary.distanceByMode, mode: $mode)
+                InsightDistanceChart(days: report.charts[mode] ?? report.charts[nil] ?? [],
+                                     mode: mode, dayCount: report.dayCount, firstDay: interval.start, annual: annual)
+                InsightPlaces(summary: report.summary)
+                InsightCalendar(report: report)
+                InsightProfile(summary: report.summary)
+                InsightFog(report: report)
+                if report.summary.skiDays > 0 {
+                    InsightCard("Snow") {
+                        StatGrid(entries: [
+                            .init(label: "Ski days", value: Double(report.summary.skiDays), format: Fmt.integer),
+                            .init(label: "Runs", value: Double(report.summary.skiRuns), format: Fmt.integer),
+                            .init(label: "Vertical", value: report.summary.skiVertical, format: Fmt.meters)
+                        ])
                     }
-                    Text("\(insights.activeDays) active days · \(insights.placeCount) places · \(insights.newPlaces) new")
-                        .font(Theme.num(11))
-                        .foregroundStyle(Theme.secondary)
-                }
-
-                Chart(bars) { bar in
-                    BarMark(x: .value("When", bar.day, unit: period == .month ? .day : .month),
-                            y: .value("km", bar.distance / 1_000))
-                        .foregroundStyle(Color.white.opacity(0.78))
-                }
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                        AxisValueLabel().font(Theme.num(9)).foregroundStyle(Theme.tertiary)
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                        AxisValueLabel(format: period == .month ? Date.FormatStyle.dateTime.day()
-                                                         : Date.FormatStyle.dateTime.month(.narrow))
-                            .font(Theme.num(9)).foregroundStyle(Theme.tertiary)
-                    }
-                }
-                .frame(height: 110)
-
-                section("By mode") {
-                    let total = max(1, insights.distanceByMode.map(\.distance).max() ?? 1)
-                    ForEach(insights.distanceByMode) { m in
-                        ModeBar(total: m, scale: total)
-                    }
-                }
-
-                section("Most time") {
-                    ForEach(insights.topPlaces) { p in
-                        HStack {
-                            Text(p.name).font(Theme.sans(14, .medium)).lineLimit(1)
-                            Spacer()
-                            Text("\(p.visits)×").font(Theme.num(11)).foregroundStyle(Theme.tertiary)
-                            Text(Format.duration(p.duration)).font(Theme.num(12)).monospacedDigit()
-                        }
-                        .padding(.vertical, 8)
-                        Hairline()
-                    }
-                }
-
-                if insights.skiDays > 0 {
-                    section("Snow") {
-                        HStack(spacing: 0) {
-                            figure("Ski days", Double(insights.skiDays), Fmt.integer)
-                            figure("Runs", Double(insights.skiRuns), Fmt.integer)
-                            figure("Vertical", insights.skiVertical, { "\(Int($0.rounded())) m" })
-                        }
-                    }
-                }
-
-                section("Highlights") {
-                    if let longest = insights.longestTrip {
-                        highlight("Longest trip", "\(longest.mode.title) · \(Format.distance(longest.distance))",
-                                  longest.start.formatted(.dateTime.month(.abbreviated).day()))
-                    }
-                    if let busiest = insights.busiestDay {
-                        highlight("Busiest day", Format.distance(busiest.distance),
-                                  busiest.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
-                    }
-                    highlight("Time moving", Format.duration(insights.movingTime), "\(insights.tripCount) trips")
                 }
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 40)
         }
+        .background(Theme.sheet)
         .scrollDisabled(!isFull)
         .scrollIndicators(.hidden)
-        .task(id: "\(period.rawValue)-\(anchor.timeIntervalSince1970)") { compute() }
-    }
-
-    private struct Bar: Identifiable {
-        let day: Date
-        let distance: Double
-        var id: Date { day }
-    }
-
-    private var bars: [Bar] {
-        if period == .month { return insights.dailyDistance.map { Bar(day: $0.day, distance: $0.distance) } }
-        var byMonth: [Date: Double] = [:]
-        let cal = Calendar.current
-        for d in insights.dailyDistance {
-            let m = cal.dateInterval(of: .month, for: d.day)?.start ?? d.day
-            byMonth[m, default: 0] += d.distance
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave, object: context)) { _ in
+            revision += 1
+            cache.removeAll(keepingCapacity: true)
         }
-        return byMonth.keys.sorted().map { Bar(day: $0, distance: byMonth[$0] ?? 0) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = Date() }
+        .task(id: key) { await load(key, interval: interval) }
     }
 
-    private var title: String {
-        period == .month ? interval.start.formatted(.dateTime.month(.wide).year())
-            : interval.start.formatted(.dateTime.year())
-    }
+    private var annual: Bool { period == .year }
 
-    private func move(_ step: Int) {
-        let component: Calendar.Component = period == .month ? .month : .year
-        anchor = Calendar.current.date(byAdding: component, value: step, to: anchor) ?? anchor
-    }
-
-    private func compute() {
-        let cal = Calendar.current
-        interval = period == .month ? InsightsCalculator.month(containing: anchor, calendar: cal)
-            : InsightsCalculator.year(containing: anchor, calendar: cal)
-        let items = context.items(from: interval.start, to: interval.end)
-        let flat = items.map {
-            InsightItem(isVisit: $0.isVisit, mode: $0.mode, start: $0.startDate, end: $0.endDate, distance: $0.distance,
-                        placeKey: $0.place?.id.uuidString, placeName: $0.place?.name ?? ($0.isVisit ? $0.title : nil),
-                        placeFirstSeen: $0.place?.firstVisit,
-                        verticalDrop: $0.mode == .skiing ? $0.elevationLoss : 0)
+    private func navigation(_ interval: DateInterval, calendar: Calendar) -> some View {
+        HStack {
+            PillSegment(selection: $period, options: Period.allCases) { $0.rawValue.capitalized }
+            Spacer()
+            Button { move(-1, calendar: calendar) } label: {
+                Image(systemName: "chevron.left").frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Previous period")
+            Button { move(1, calendar: calendar) } label: {
+                Image(systemName: "chevron.right").frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Next period")
+            .disabled(interval.end > Date())
+            .opacity(interval.end > Date() ? 0.3 : 1)
         }
-        withAnimation(Theme.snap) {
-            insights = InsightsCalculator.compute(flat, in: interval, calendar: cal)
-        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.primary)
     }
 
-    private func section<C: View>(_ label: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            InstrumentLabel(text: label)
-            content()
-        }
-    }
-
-    private func figure(_ label: String, _ value: Double, _ format: @escaping (Double) -> String) -> some View {
+    private func hero(_ interval: DateInterval) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            InstrumentLabel(text: label)
-            Ticker(value: value, format: format, font: Theme.num(18, .semibold))
+            Text(interval.start.formatted(annual ? .dateTime.year() : .dateTime.month(.wide).year()))
+                .font(Theme.num(21, .semibold))
+                .lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Ticker(value: report.summary.totalDistance / 1_000, format: { String(format: "%.1f", $0) },
+                       font: Theme.num(46, .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                Text("km moved").font(Theme.sans(13)).foregroundStyle(Theme.secondary)
+            }
+            Ticker(value: Double(report.summary.activeDays), format: { "\(Fmt.integer($0)) active days" },
+                   font: Theme.num(12), color: Theme.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(Theme.primary)
+        .padding(.vertical, 4)
     }
 
-    private func highlight(_ label: String, _ value: String, _ detail: String) -> some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(label).font(Theme.sans(13)).foregroundStyle(Theme.secondary)
-                Spacer()
-                Text(value).font(Theme.num(13, .medium))
-                Text(detail).font(Theme.num(11)).foregroundStyle(Theme.tertiary)
-            }
-            .padding(.vertical, 8)
-            Hairline()
-        }
+    private func move(_ step: Int, calendar: Calendar) {
+        let current = InsightAggregates.interval(containing: anchor, annual: annual, calendar: calendar).start
+        anchor = calendar.date(byAdding: annual ? .year : .month, value: step, to: current) ?? current
     }
-}
 
-/// Distance by one mode as a 2 pt bar in the mode's colour.
-struct ModeBar: View {
-    let total: ModeTotal
-    let scale: Double
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: total.mode.symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(total.mode.color)
-                    .frame(width: 18)
-                Text(total.mode.title).font(Theme.sans(13, .medium))
-                Spacer()
-                Text(Format.duration(total.duration)).font(Theme.num(11)).foregroundStyle(Theme.tertiary)
-                Text(Format.distance(total.distance)).font(Theme.num(12, .medium)).monospacedDigit()
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Theme.hairline).frame(height: 2)
-                    Rectangle().fill(total.mode.color).frame(width: geo.size.width * CGFloat(total.distance / scale), height: 2)
-                }
-            }
-            .frame(height: 2)
+    @MainActor
+    private func load(_ key: CacheKey, interval: DateInterval) async {
+        if let existing = cache[key] {
+            show(existing)
+            return
         }
-        .padding(.vertical, 6)
+        // Coalesce bursts of SwiftData and fog updates before fetching on the main actor.
+        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+        let annual = key.period == .year
+        let calendar = key.calendar
+        let now = Date()
+        let baselineStarts = InsightAggregates.baselines(for: interval, annual: annual, calendar: calendar)
+            .map { $0.1.start }
+        let lookback = calendar.date(byAdding: .day, value: -6, to: interval.start) ?? interval.start
+        let items = context.items(from: min(baselineStarts.min() ?? lookback, lookback), to: interval.end)
+            .map { item in
+                let place = item.place
+                let key = place?.id.uuidString ?? (item.isVisit ? "cell-\(FogGrid.key(for: item.center))" : nil)
+                return InsightItem(isVisit: item.isVisit, mode: item.mode, start: item.startDate, end: item.endDate,
+                                   distance: item.distance, placeKey: key, placeName: place?.name ?? (item.isVisit ? item.title : nil),
+                                   placeFirstSeen: place?.firstVisit, verticalDrop: item.mode == .skiing ? item.elevationLoss : 0,
+                                   maxSpeed: item.maxSpeed, lifetimePlaceVisits: place?.visitCount, hasPlaceHistory: place != nil)
+            }
+        let dates = model.fog.firstSeen
+        let undated = model.fog.cells.count - dates.count
+        let work = Task.detached(priority: .userInitiated) {
+            InsightAggregates.report(items, period: interval, annual: annual, now: now,
+                                     datedCells: dates, undatedCells: undated, calendar: calendar)
+        }
+        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled else { return }
+        if cache.count >= 16 { cache.removeAll(keepingCapacity: true) }
+        cache[key] = result
+        show(result)
+    }
+
+    private func show(_ result: InsightReport) {
+        withAnimation(Theme.snap) {
+            if let mode, result.charts[mode] == nil { self.mode = nil }
+            report = result
+        }
     }
 }
