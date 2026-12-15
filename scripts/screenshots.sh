@@ -79,6 +79,12 @@ capture insights 3
 capture places 3
 capture photo 3
 capture full 3
+capture visit 3
+capture tripfull 4
+capture paused 3
+capture settings 3
+capture developer 3
+capture storage 2
 
 xcrun simctl spawn "$UDID" log show --last 20m --style compact \
   --predicate 'subsystem == "app.contour" OR (process == "Contour" AND messageType == error)' > "$OUT/app-log.txt" 2>&1 || true

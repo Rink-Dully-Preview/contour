@@ -86,7 +86,8 @@ struct ContourMapView: View {
                 let named = namedPins
                 ForEach(placePins) { place in
                     Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
-                        PlacePin(place: place, showsName: named.contains(place.id))
+                        PlacePin(place: place, showsName: named.contains(place.id),
+                                 screenX: proxy.convert(place.coordinate, to: .local)?.x, screenWidth: ui.screenSize.width)
                             .onTapGesture { ui.showPlace(place) }
                     }
                 }
@@ -408,10 +409,23 @@ struct VisitPin: View {
     }
 }
 
-/// A learned place on the Places tab's map: its category glyph in a dark disc, named, with a 44 pt tap area.
+/// A learned place on the Places tab's map: its category glyph in a dark disc, named, with a 44 pt tap area. A name
+/// that would run off the side of the map slides inwards (the glyph stays on the place).
 struct PlacePin: View {
     let place: Place
     var showsName = true
+    /// Where the place is on screen and how wide the map is, to keep the name inside it.
+    var screenX: CGFloat?
+    var screenWidth: CGFloat = 0
+    @State private var labelWidth: CGFloat = 0
+
+    private var labelShift: CGFloat {
+        guard let x = screenX, labelWidth > 0, screenWidth > 0 else { return 0 }
+        let margin: CGFloat = 10, half = labelWidth / 2
+        if x - half < margin { return margin - (x - half) }
+        if x + half > screenWidth - margin { return screenWidth - margin - (x + half) }
+        return 0
+    }
 
     var body: some View {
         VStack(spacing: 3) {
@@ -429,6 +443,8 @@ struct PlacePin: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Color.black.opacity(0.72)))
+                .onGeometryChange(for: CGFloat.self, of: \.size.width) { labelWidth = $0 }
+                .offset(x: labelShift)
                 .opacity(showsName ? 1 : 0)
         }
         .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
