@@ -18,7 +18,8 @@ struct SegmentDraft: Equatable, Sendable {
     var stats = ItemStats()
     /// The previous item's last position, so a trip's line and distance start where the last item ended.
     var leadIn: GeoPoint?
-    /// Where a silent leg (no fixes, e.g. under ground) came back up. Only set when `samples` is empty.
+    /// Where the line ends when that is not its last fix: where a silence at the end of the leg came back up
+    /// (a leg without fixes is all silence), or the place an unrecorded arrival ended at.
     var leadOut: GeoPoint?
     /// "Chairlift" or "Gondola" for lift legs.
     var detail: String?

@@ -64,7 +64,8 @@ enum TimelineWriter {
 ///
 /// Fixes are stored (sparsely when still), and every 45 s the "open tail" (everything after the last closed item)
 /// is segmented again. Items that ended more than ten minutes before the newest fix are closed and never
-/// re-segmented, so edits and selections stay stable.
+/// re-segmented, so edits and selections stay stable; the trips between two stays close together
+/// (`RecorderTail.closable`).
 @MainActor
 final class TimelineRecorder {
     private let context: ModelContext
