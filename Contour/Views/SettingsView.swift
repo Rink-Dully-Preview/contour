@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var googleKey = ""
     @State private var confirmRebuild = false
     @State private var rebuildMessage: String?
+    @State private var keyError: String?
     @State private var hasGoogleKey = KeychainStore.googlePlacesKey != nil
     @State private var shareURLs: [URL] = []
     @State private var showShare = false
@@ -129,6 +130,17 @@ struct SettingsView: View {
         }
     }
 
+    private func updateKey(_ key: String?) {
+        do {
+            try KeychainStore.setGooglePlacesKey(key)
+            hasGoogleKey = key != nil
+            keyError = nil
+            googleKey = ""
+        } catch {
+            keyError = "Keychain update failed. \(error.localizedDescription)"
+        }
+    }
+
     private var naming: some View {
         Section {
             if hasGoogleKey {
@@ -138,8 +150,7 @@ struct SettingsView: View {
                     Text("Saved on this iPhone").font(Theme.num(11)).foregroundStyle(Theme.secondary)
                 }
                 Button("Remove key", role: .destructive) {
-                    KeychainStore.googlePlacesKey = nil
-                    hasGoogleKey = false
+                    updateKey(nil)
                 }
             } else {
                 SecureField("Google Places API key (optional)", text: $googleKey)
@@ -149,12 +160,11 @@ struct SettingsView: View {
                 Button("Save key") {
                     let trimmed = googleKey.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
-                    KeychainStore.googlePlacesKey = trimmed
-                    googleKey = ""
-                    hasGoogleKey = true
+                    updateKey(trimmed)
                 }
                 .disabled(googleKey.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            if let keyError { Text(keyError).foregroundStyle(.red) }
         } header: {
             label("Place names")
         } footer: {

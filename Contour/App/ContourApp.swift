@@ -3,6 +3,10 @@ import SwiftUI
 import UIKit
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+        MainActor.assumeIsolated { AppModel.shared.retryHealth() }
+    }
+
     /// Also runs when iOS relaunches the app in the background for a visit, a significant change or a region exit,
     /// so tracking resumes without the UI.
     func application(_ application: UIApplication,

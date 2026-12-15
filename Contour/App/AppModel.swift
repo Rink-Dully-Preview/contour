@@ -215,6 +215,7 @@ final class AppModel {
             recorder.processTail()
             Task { await fog.resolveLocalities() }
             Task { await retryNaming() }
+            retryHealth()
         }
     }
 
@@ -300,60 +301,70 @@ final class AppModel {
     }
 
     /// Names, photos, health numbers and station lookups for items that just closed.
+    private func current(_ item: TimelineItem) -> Bool {
+        storageError == nil && !isDemo && item.modelContext === context && !item.isDeleted
+    }
+
     func enrich(_ items: [TimelineItem]) async {
+        guard storageError == nil, !isDemo else { return }
+        let destination = context
         for item in items {
+            guard destination === context else { return }
+            guard current(item) else { continue }
             if item.isVisit && item.place == nil {
                 await name(item)
             }
+            guard current(item) else { continue }
             if item.isTrip && item.mode.isMotorised {
                 if let a = item.leadIn { await stations.prefetch(around: a) }
+                guard current(item) else { continue }
                 if let b = item.sortedSamples.last?.point { await stations.prefetch(around: b) }
             }
+            guard current(item) else { continue }
             if PhotoMatcher.isAuthorized && item.photosFetchedAt == nil {
                 item.photoIDs = photos.sortedNewestFirst(Array(Set(item.photoIDs + photos.assetIDs(for: item))))
                 item.photosFetchedAt = Date()
             }
-            if healthConnected && item.healthFetchedAt == nil {
-                let m = await health.metrics(from: item.startDate, to: item.endDate)
-                item.steps = m.steps
-                item.activeEnergy = m.activeEnergy
-                item.flightsClimbed = m.flightsClimbed
-                item.heartRateAverage = m.heartRateAverage
-                item.heartRateMax = m.heartRateMax
-                item.healthFetchedAt = Date()
-            }
+            if item.healthFetchedAt == nil { await refreshHealth(for: item) }
         }
-        try? context.save()
+        guard destination === context else { return }
+        try? destination.save()
         fog.save()
     }
 
     /// Names visits that matched no known place, in the given order, one lookup at a time. Each new place also
     /// claims later visits in its cluster, so a few hundred lookups name most of an imported history.
     func nameVisits(_ visits: [TimelineItem], limit: Int) async {
+        guard storageError == nil, !isDemo else { return }
+        let destination = context
         var lookups = 0
-        for item in visits where item.place == nil {
+        for item in visits {
+            guard context === destination else { return }
+            guard current(item), item.place == nil else { continue }
             if learner.attach(item) != nil { continue }
             guard lookups < limit else { break }
             lookups += 1
             await name(item)
-            if lookups % 20 == 0 { try? context.save() }
-            try? await Task.sleep(for: .milliseconds(250))
+            guard destination === context else { return }
+            if lookups % 20 == 0 { try? destination.save() }
+            try? await Task.sleep(for: .seconds(2))
         }
-        try? context.save()
+        if destination === context { try? destination.save() }
     }
 
     /// Names one unnamed visit: a known place first, then a lookup. A failure is recorded on the visit (shown
     /// in its detail) and retried later with a growing pause, instead of being forgotten.
     func name(_ item: TimelineItem) async {
-        guard item.isVisit, item.place == nil else { return }
+        guard current(item), item.isVisit, item.place == nil else { return }
         if learner.attach(item) != nil {
             item.namingFailure = nil
             return
         }
-        let result = await namer.name(for: item.center, radius: item.radius)
-        item.namingAttempts += 1
+        if let last = item.namingAttemptedAt, Date().timeIntervalSince(last) < 300 { return }
         item.namingAttemptedAt = Date()
-        guard item.place == nil else { return }
+        let result = await namer.name(for: item.center, radius: item.radius)
+        guard current(item), item.place == nil, item.isVisit else { return }
+        if !result.retryable { item.namingAttempts += 1 }
         if let candidate = result.candidate {
             learner.createPlace(for: item, name: candidate.name, category: candidate.category,
                                 source: candidate.source, locality: candidate.locality)
@@ -366,6 +377,10 @@ final class AppModel {
     /// Asks again for visits of the last 30 days that still have no name: at most 20 per call, each after a
     /// pause that doubles with every attempt (5 min, 10 min, … up to a day), five attempts at most.
     func retryNaming() async {
+        guard storageError == nil, !isDemo, !retryingNames else { return }
+        retryingNames = true
+        defer { retryingNames = false }
+        let destination = context
         let now = Date()
         let since = now.addingTimeInterval(-30 * 86_400)
         let visitRaw = SegmentDraft.Kind.visit.rawValue
@@ -378,10 +393,11 @@ final class AppModel {
             return item.namingAttemptedAt.map { now.timeIntervalSince($0) >= wait } ?? true
         }
         for item in due.prefix(20) {
+            guard destination === context else { return }
             await name(item)
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .seconds(2))
         }
-        if !due.isEmpty { try? context.save() }
+        if destination === context && !due.isEmpty { try? destination.save() }
     }
 
     // MARK: Debug traces
@@ -408,9 +424,37 @@ final class AppModel {
         try? context.save()
     }
 
+    @ObservationIgnored private var retryingNames = false
+    @ObservationIgnored private var retryingHealth = false
+    @ObservationIgnored private var fetchingHealth = Set<UUID>()
+
+    /// HealthKit may be inaccessible even while Core Location is recording.
+    func retryHealth() {
+        guard storageError == nil, !isDemo, healthConnected, !retryingHealth,
+              UIApplication.shared.isProtectedDataAvailable else { return }
+        let destination = context
+        retryingHealth = true
+        Task {
+            defer { retryingHealth = false }
+            var query = FetchDescriptor<TimelineItem>(predicate: #Predicate {
+                $0.isClosed == true && $0.healthFetchedAt == nil && $0.importSource == nil && $0.endDate > $0.startDate
+            }, sortBy: [SortDescriptor(\.endDate, order: .reverse)])
+            query.fetchLimit = 100
+            guard let pending = try? destination.fetch(query) else { return }
+            for item in pending {
+                guard destination === context, UIApplication.shared.isProtectedDataAvailable else { return }
+                if current(item), item.healthFetchedAt == nil { await refreshHealth(for: item) }
+            }
+        }
+    }
+
     func refreshHealth(for item: TimelineItem) async {
-        guard healthConnected else { return }
-        let m = await health.metrics(from: item.startDate, to: item.endDate)
+        guard healthConnected, current(item) else { return }
+        let id = item.id, start = item.startDate, end = item.endDate
+        guard fetchingHealth.insert(id).inserted else { return }
+        defer { fetchingHealth.remove(id) }
+        guard let m = try? await health.metrics(from: start, to: end), current(item),
+              item.startDate == start, item.endDate == end else { return }
         item.steps = m.steps
         item.activeEnergy = m.activeEnergy
         item.flightsClimbed = m.flightsClimbed
