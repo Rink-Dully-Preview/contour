@@ -11,6 +11,7 @@ Geometry and names © OpenStreetMap contributors, available under the Open Datab
 
 Usage: python3 -I scripts/build_transit_index.py [cache folder, default /tmp/contour-osm]
 """
+import hashlib
 import json
 import math
 import os
@@ -44,6 +45,8 @@ def overpass(query, cache_name):
                                              headers=AGENT)
                 raw = urllib.request.urlopen(req, timeout=600).read()
                 data = json.loads(raw)
+                if data.get("remark"):
+                    raise ValueError(data["remark"])
                 os.makedirs(CACHE, exist_ok=True)
                 json.dump(data, open(path, "w"))
                 time.sleep(1.5)  # be gentle with the public servers
@@ -71,6 +74,29 @@ out geom;""", f"transit-geom-{batch[0]}-{batch[-1]}.json")
         elements += data.get("elements", [])
         print(f"  {min(k + 12, len(ids))}/{len(ids)}", flush=True)
     return {"elements": elements}
+
+
+def station_tags(refs):
+    """out geom embeds stop coordinates but not tags. Fetch each stop once, with its named stop area."""
+    ids = sorted(refs)
+    tags = {}
+    for i in range(0, len(ids), 750):
+        batch = ",".join(map(str, ids[i:i + 750]))
+        key = hashlib.sha256(batch.encode()).hexdigest()[:16]
+        data = overpass(f"""[out:json][timeout:180];
+node(id:{batch})->.stops;
+.stops out tags;
+rel(bn.stops)["public_transport"="stop_area"]["name"];
+out body;""", f"transit-stops-{key}.json")
+        for element in data["elements"]:
+            t = element.get("tags", {})
+            if element["type"] == "node" and (t.get("name") or t.get("name:ja") or t.get("name:en")):
+                tags[element["id"]] = t
+            elif element["type"] == "relation":
+                for m in element["members"]:
+                    if m["type"] == "node" and m["ref"] in refs:
+                        tags.setdefault(m["ref"], t)
+    return tags
 
 
 def meters(a, b):
@@ -267,6 +293,23 @@ def is_line_ja(text):
     return any(k in text for k in ("線", "モノレール", "鉄道", "新交通"))
 
 
+# Passenger services with their own relation names. Keep the usual coverage check for through trains
+# (in particular Odoriko) so they cannot add a second name to other lines' tracks.
+SERVICE_LINES = {
+    "Nozomi": ("Tokaido Shinkansen", "東海道新幹線"),
+    "Kodama": ("Tokaido Shinkansen", "東海道新幹線"),
+    "Hakutaka": ("Hokuriku Shinkansen", "北陸新幹線"),
+    "Kagayaki": ("Hokuriku Shinkansen", "北陸新幹線"),
+    "Asama": ("Hokuriku Shinkansen", "北陸新幹線"),
+    "Tanigawa": ("Joetsu Shinkansen", "上越新幹線"),
+    "Toki": ("Joetsu Shinkansen", "上越新幹線"),
+    "JR Shinkansen": ("Tohoku Shinkansen", "東北新幹線"),
+    "Odoriko": ("JR Tokaido Main Line", "JR東海道本線"),
+}
+EXCLUDED = {"京葉臨海鉄道臨海本線", "神奈川臨海鉄道本牧線", "神奈川臨海鉄道浮島線", "西武安比奈線",
+            "相鉄厚木線", "Western River Railway", "Taiyo-No-Megumi Railway Park Line", "Echo Lift"}
+
+
 def main():
     data = fetch_relations()
     relations = []
@@ -301,14 +344,22 @@ def main():
     services = []
     for r in relations:
         name = r["en"] or english_for.get((r["kind"], r["ja"])) or r["ja"]
-        if not name:
+        if not name or name in EXCLUDED or r["ja"] in EXCLUDED:
             continue
         local = r["ja"] if r["ja"] != name else ""
+        if name in SERVICE_LINES:
+            name, local = SERVICE_LINES[name]
+        elif name.startswith("JR中央線・青梅線 立川"):
+            name, local = "JR Ome Line", "JR青梅線"
+        elif name == "Tokyu Setagaya Line":
+            local = "東急電鉄世田谷線"
         if r["service"]:
             services.append((r, name, local))
             continue
         add_members(lines.setdefault((r["kind"], name), {"kind": r["kind"], "name": name, "local": local,
                                                           "ways": {}, "stations": {}}), r["rel"])
+    # Stationless tracks (including freight and duplicate relations) must not mask passenger services.
+    lines = {key: line for key, line in lines.items() if line["stations"]}
     # Services: dropped when real lines already cover 80 % of their track, otherwise they keep only the track
     # no line covers (a branch only they name), so one track never carries two names.
     index = TrackIndex([w for line in lines.values() for w in line["ways"].values()])
@@ -331,30 +382,35 @@ def main():
         for k, v in probe["stations"].items():
             line["stations"].setdefault(k, v)
     print(f"{len(relations)} relations -> {len(lines)} lines ({len(services)} services, {dropped} covered by lines)")
-    # Station names come from stop nodes' own tags when Overpass gives them; otherwise the nearest named node.
-    named_nodes = {}
-    for rel in data.get("elements", []):
-        for m in rel.get("members", []):
-            if m.get("type") == "node" and m.get("tags", {}).get("name"):
-                named_nodes[m["ref"]] = m["tags"]
+    named_nodes = station_tags({ref for line in lines.values() for ref in line["stations"]})
+    unnamed = set()
     rows = []
     stations_total = 0
     for (kind, name), line in sorted(lines.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         paths = [simplify(p, TOLERANCE) for p in chain(line["ways"].values())]
         paths = [p for p in paths if len(p) >= 2 and sum(meters(a, b) for a, b in zip(p, p[1:])) > 200]
-        if not paths:
+        if not paths or not line["stations"]:
             continue
         stops = []
         for ref, (lat, lon) in line["stations"].items():
+            if ref not in named_nodes:
+                unnamed.add(ref)
+                continue
             if any(meters((lat, lon), (s[0], s[1])) < 150 for s in stops):
                 continue
             tags = named_nodes.get(ref, {})
-            stops.append((lat, lon, clean(tags.get("name:en") or ""), clean(tags.get("name") or "")))
+            stops.append((lat, lon, clean(tags.get("name:en") or ""), clean(tags.get("name:ja") or tags.get("name") or "")))
+        if not stops:
+            print(f"Skipping {name}: no named stops")
+            continue
         stations_total += len(stops)
         rows.append("\t".join([
             kind, name, line["local"], " ".join(encode(p) for p in paths), encode([(s[0], s[1]) for s in stops]),
             ";".join(s[2] for s in stops), ";".join(s[3] for s in stops),
         ]))
+    print(f"{len(unnamed)} stop nodes without a name or named stop area")
+    if not rows:
+        raise SystemExit("No passenger lines with named stops")
     body = "\n".join(rows)
     with open(OUT, "w") as f:
         f.write(f'''import Foundation
