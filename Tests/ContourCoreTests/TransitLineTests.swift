@@ -169,6 +169,16 @@ final class TransitLineTests: XCTestCase {
         XCTAssertNil(network.track(from: a, to: Geo.destination(from: b, distance: 2_000, bearing: 345), line: "Test Line"))
     }
 
+    func testPlaceWordsDoNotIdentifyALine() {
+        for pair in [["Seibu Shinjuku Line", "Shonan-Shinjuku Line"],
+                     ["Seibu Yurakucho Line", "Tokyo Metro Yurakucho Line"],
+                     ["Shonan Monorail Enoshima Line", "Shonan-Shinjuku Line"],
+                     ["Sotetsu Shin-Yokohama Line", "Tokyu Shin-Yokohama Line"]] {
+            XCTAssertNil(TransitNetwork.commonName(pair))
+            XCTAssertNil(TransitNetwork.commonName(Array(pair.reversed())))
+        }
+    }
+
     /// Names that mean one line fold into the shortest; parallel tracks are told apart by where the ride stopped.
     func testCommonNamesAndStopsSettleParallelTracks() {
         XCTAssertEqual(TransitNetwork.commonName(["JR Chuo Line", "JR Chuo Rapid Line", "JR Chuo JC Section Line"]),

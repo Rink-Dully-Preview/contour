@@ -107,7 +107,7 @@ final class TransitNetwork: @unchecked Sendable {
     }
 
     /// One name for several that mean the same line: the shortest, when its words appear in every other name
-    /// ("JR Chuo Line", "JR Chuo Rapid Line"); otherwise the words all of them share, in the shortest name's order
+    /// ("JR Chuo Line", "JR Chuo Rapid Line"); otherwise shared words only for the same known operator
     /// ("JR East Tokaido Line", "JR Tokaido Main Line" → "JR Tokaido Line"), when those still name a line rather
     /// than just an operator. Nil when the names are different lines ("JR Yamanote Line", "JR Saikyo Line").
     static func commonName(_ names: [String]) -> String? {
@@ -115,11 +115,23 @@ final class TransitNetwork: @unchecked Sendable {
         let sets = names.map(words)
         let core = words(shortest)
         if sets.allSatisfy({ $0.isSuperset(of: core) }) { return shortest }
+        // A shared place (Shinjuku, Yurakucho, Shin-Yokohama) does not identify an operator.
+        guard let first = names.first, let operatorName = operatorPrefix(first),
+              names.dropFirst().allSatisfy({ operatorPrefix($0) == operatorName }) else { return nil }
         let shared = sets.dropFirst().reduce(sets[0]) { $0.intersection($1) }
         let kept = tokens(shortest).filter { shared.contains(normal($0)) }
         guard kept.contains(where: { normal($0) == "line" }),
               kept.contains(where: { !genericWords.contains(normal($0)) }) else { return nil }
         return kept.joined(separator: " ")
+    }
+
+    private static func operatorPrefix(_ name: String) -> String? {
+        let words = tokens(name).map(normal)
+        if words.starts(with: ["tokyo", "metro"]) { return "tokyo metro" }
+        guard let first = words.first,
+              ["jr", "toei", "keio", "odakyu", "tokyu", "seibu", "tobu", "keisei", "keikyu", "sotetsu"]
+                .contains(first) else { return nil }
+        return first
     }
 
     /// Words that say who runs a line or what kind it is, not which line it is.
