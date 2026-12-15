@@ -194,8 +194,11 @@ enum PlaceMerge {
             }
         }
 
+        // A chain can extend well beyond the largest individual radius.
+        let extent = sources.map { Geo.distance(center, $0.center) }.max() ?? 0
+        let radius = max(extent, sources.map(\.radius).max() ?? 50)
         return Result(keep: keep, name: name, center: center,
-                      radius: min(250, sources.map(\.radius).max() ?? 50),
+                      radius: radius,
                       isUserNamed: sources.contains(where: \.isUserNamed),
                       visitCount: sources.reduce(0) { $0 + $1.visitCount },
                       totalDuration: sources.reduce(0) { $0 + $1.totalDuration },

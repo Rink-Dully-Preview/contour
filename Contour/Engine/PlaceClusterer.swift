@@ -61,6 +61,12 @@ enum PlaceClusterer {
         let w = (far ? 0.3 : 1) / Double(max(1, place.visitCount) + 1)
         p.center = Geo.interpolate(place.center, visitCenter, w)
         let spread = far ? 0 : Geo.distance(p.center, visitCenter)
+        // A wide merged footprint must survive a later visit at one end of the chain.
+        if place.radius > (place.isUserNamed ? 150 : 250) {
+            p.center = place.center
+            p.visitCount += 1
+            return p
+        }
         p.radius = Stats.clamp(max(place.radius * (1 - w) + visitRadius * w, spread * 0.8), 35,
                                place.isUserNamed ? 150 : 250)
         p.visitCount += 1

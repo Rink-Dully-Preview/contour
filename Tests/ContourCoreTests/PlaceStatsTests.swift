@@ -122,6 +122,22 @@ final class PlaceStatsTests: XCTestCase {
         XCTAssertNil(PlaceMerge.combine([]))
     }
 
+    func testMergedChainMatchesEveryOriginalCenter() throws {
+        let base = GeoPoint(35.6581, 139.7017)
+        let sources: [PlaceMerge.Source] = (0...6).map { index in
+            let point = Geo.destination(from: base, distance: Double(index) * 110, bearing: 90)
+            return .init(name: "Park", center: point, radius: 40, isUserNamed: false, visitCount: 2,
+                         totalDuration: 600, firstVisit: nil, lastVisit: nil, photoIDs: [], aliases: [])
+        }
+        let merged = try XCTUnwrap(PlaceMerge.combine(sources))
+        var place = KnownPlace(id: UUID(), center: merged.center, radius: merged.radius, name: merged.name,
+                               isUserNamed: merged.isUserNamed, visitCount: merged.visitCount)
+        for source in sources {
+            XCTAssertEqual(PlaceClusterer.match(center: source.center, radius: 35, in: [place])?.id, place.id)
+            place = PlaceClusterer.learn(place, visitCenter: source.center, visitRadius: 35)
+        }
+    }
+
     func testMergeWithoutUserNameKeepsTheBusiest() {
         let p = GeoPoint(35.0, 139.0)
         let s: [PlaceMerge.Source] = [
