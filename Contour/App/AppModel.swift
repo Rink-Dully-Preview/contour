@@ -120,6 +120,7 @@ final class AppModel {
         recorder.onLive = { [weak self] status in
             guard let self else { return }
             var next = status
+            self.editor.applyOpenModes(to: &next)
             next.powerState = self.live.powerState
             next.isTracking = self.live.isTracking
             self.live = next
