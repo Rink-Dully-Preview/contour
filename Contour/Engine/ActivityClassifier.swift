@@ -180,9 +180,12 @@ enum ActivityClassifier {
         return max(Stats.mean(stops), 0.65 * Stats.mean(ends))
     }
 
+    /// The shortest silence that can be a ride of its own (see `SegmenterConfig.gapLegMinimumDistance`).
+    static let silentRideDistance = 500.0
+
     static func silentMode(distance: Double, duration: TimeInterval, start: GeoPoint?, end: GeoPoint?,
                            context: ClassifierContext) -> TransportMode? {
-        guard duration >= 45, distance >= 500 else { return nil }
+        guard duration >= 45, distance >= silentRideDistance else { return nil }
         let speed = distance / duration
         if distance >= 45_000 && speed >= 55 { return .airplane }
         guard speed >= 3, speed <= 30, let start, let end else { return nil }

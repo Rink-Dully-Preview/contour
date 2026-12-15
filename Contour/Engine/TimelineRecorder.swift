@@ -141,9 +141,8 @@ final class TimelineRecorder {
         guard let last = lastStored else { return true }
         let dt = s.timestamp.timeIntervalSince(last.timestamp)
         guard dt > 0 else { return false }
-        let moved = Geo.distance(last.point, s.point)
-        if s.speed > 0.8 || moved > 30 { return true }
-        return dt >= 60 || moved >= 25
+        // Every fix while moving; while still, one a minute or after 25 m of drift.
+        return s.speed > 0.8 || Geo.distance(last.point, s.point) >= 25 || dt >= 60
     }
 
     /// Everything a pass reads (EP-15). After a pass that closed nothing and did not extend the closed visit,

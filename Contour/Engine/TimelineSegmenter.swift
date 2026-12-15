@@ -62,6 +62,13 @@ struct SegmenterConfig: Sendable {
     /// A silence at a stay boundary longer than this and further than `gapLegMinimumDistance` gets a leg of its
     /// own: a transit or flight leg when it was covered faster than `gapLegMinimumSpeed`, otherwise a short
     /// estimated connector (the move happened at some point in the silence).
+    ///
+    /// The distances form a ladder on purpose (EP-20), each step asking more of a silence:
+    /// - 200 m: drawn as an estimated stretch of a trip (`EstimatedGaps.minimumDistance`).
+    /// - 250 m: a leg of its own at a stay boundary (`gapLegMinimumDistance`).
+    /// - 500 m: a ride with a mode of its own, subway or train from stations at both ends
+    ///   (`ActivityClassifier.silentRideDistance`, and `TransitNetwork.match(silentFrom:to:)` for its line).
+    /// So a 250–500 m hop becomes a leg but never a named subway ride: two stops that close are walked.
     var gapLegMinimumDistance = 250.0
     var gapLegMinimumDuration: TimeInterval = 90
     var gapLegMinimumSpeed = 1.6
