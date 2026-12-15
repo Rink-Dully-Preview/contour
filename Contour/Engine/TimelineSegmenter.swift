@@ -453,15 +453,25 @@ enum TimelineSegmenter {
         // Dense fixes around a hole: the hole is real (a tunnel, a suspended app), not a sparse recording.
         let corroborated = cadence > 0 && cadence <= 25 && dt >= 6 * cadence
         let motion = [a, b].contains { isMoving($0, c) }
-        if let mode = ActivityClassifier.silentMode(distance: distance, duration: dt, start: a.point, end: b.point,
-                                                    context: context),
-           mode == .airplane || corroborated || motion {
-            return gapLeg(from: a, to: b, mode: mode, confidence: 0.35)
+        // A train is boarded on foot. Directly beside a ride of another kind (a hole at the start of a bike ride
+        // along the tracks) the silence is not a train: it is that ride when its speed fits, else unexplained.
+        let rides: [TransportMode] = [.cycling, .running, .driving, .bus]
+        let beside = [prev, next].first { $0.kind == .trip && !$0.samples.isEmpty && rides.contains($0.mode) }
+        func settled(_ mode: TransportMode) -> TransportMode {
+            guard let ride = beside?.mode, mode == .unknown || mode == .train || mode == .subway else { return mode }
+            return ModeDecoder.plausible(ride, implied: speed, p85: 0, distance: distance) ? ride : .unknown
+        }
+        if let found = ActivityClassifier.silentMode(distance: distance, duration: dt, start: a.point, end: b.point,
+                                                     context: context),
+           found == .airplane || corroborated || motion {
+            let mode = settled(found)
+            return gapLeg(from: a, to: b, mode: mode, confidence: mode == found ? 0.35 : mode == .unknown ? 0 : 0.2)
         }
         if speed >= c.gapLegMinimumSpeed && (corroborated || motion || speed >= 4) {
-            let mode = ActivityClassifier.impliedMode(distance: distance, duration: dt, start: a.point, end: b.point,
-                                                      context: context)
-            return gapLeg(from: a, to: b, mode: mode, confidence: mode == .unknown ? 0 : 0.3)
+            let found = ActivityClassifier.impliedMode(distance: distance, duration: dt, start: a.point, end: b.point,
+                                                       context: context)
+            let mode = settled(found)
+            return gapLeg(from: a, to: b, mode: mode, confidence: mode == .unknown ? 0 : mode == found ? 0.3 : 0.2)
         }
         // Slow, beside a trip that could have covered the hop itself within 20 minutes: no leg, the trip's
         // estimated start or end takes it (stitching moves the boundary).

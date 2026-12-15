@@ -245,13 +245,18 @@ final class TransitNetwork: @unchecked Sendable {
         return 2 * stops.filter(atStation).count >= stops.count
     }
 
-    /// The rail line that passes within `within` metres of both points (nearest first), for silent legs.
+    /// The rail line a silence between `a` and `b` can have been ridden on: its track passes within `within`
+    /// metres of both points and it has a station that close to each of them, two different ones (nearest track
+    /// first). A train is boarded and left at stations; a hole in a bike ride along the track is not a train.
     func line(connecting a: GeoPoint, _ b: GeoPoint, within: Double) -> TransitLine? {
         let na = linesNear(a, within: within, rail: true), nb = linesNear(b, within: within, rail: true)
-        let shared = Set(na.keys).intersection(nb.keys)
-        guard let best = shared.min(by: { (na[$0]!.distance + nb[$0]!.distance) < (na[$1]!.distance + nb[$1]!.distance) })
-        else { return nil }
-        return lines[best]
+        let shared = Set(na.keys).intersection(nb.keys).filter { line in
+            guard let from = station(on: line, near: a, within: within),
+                  let to = station(on: line, near: b, within: within) else { return false }
+            return from != to
+        }
+        let nearest = shared.min { (na[$0]!.distance + nb[$0]!.distance) < (na[$1]!.distance + nb[$1]!.distance) }
+        return nearest.map { lines[$0] }
     }
 
     /// Share of the points (at most 40, spread evenly) within `within` metres of any rail line.

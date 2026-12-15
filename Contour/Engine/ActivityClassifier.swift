@@ -185,15 +185,15 @@ enum ActivityClassifier {
         let speed = distance / duration
         if distance >= 45_000 && speed >= 55 { return .airplane }
         guard speed >= 3, speed <= 30, let start, let end else { return nil }
-        // Both ends on one bundled line: that line's kind (an above-ground train with the app suspended, or a
-        // subway under ground).
-        if let line = context.transit?.line(connecting: start, end, within: 300) { return line.kind.mode }
+        // Both ends at stations of one bundled line: that line's kind (an above-ground train with the app
+        // suspended, or a subway under ground).
+        if let line = context.transit?.line(connecting: start, end, within: 350) { return line.kind.mode }
         if context.nearStation(start, within: 250), context.nearStation(end, within: 250) { return .subway }
         return nil
     }
 
-    /// The best guess for a silence covered faster than walking that `silentMode` could not place: a line that
-    /// joins both ends, else unknown (shown as an estimated "Trip").
+    /// The best guess for a silence covered faster than walking that `silentMode` could not place: a line with
+    /// stations at both ends, else unknown (shown as an estimated "Trip").
     static func impliedMode(distance: Double, duration: TimeInterval, start: GeoPoint, end: GeoPoint,
                             context: ClassifierContext) -> TransportMode {
         guard duration > 0 else { return .unknown }

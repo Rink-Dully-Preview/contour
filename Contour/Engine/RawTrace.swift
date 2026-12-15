@@ -126,11 +126,15 @@ enum RecorderTail {
             // Between two trips an unexplained silence is the next trip's estimated start, not a row.
             let unexplained = !isVisit && first.kind == .trip && found?.mode == .unknown
             if var leg = found, !unexplained {
-                leg.stats = ItemStats.compute(samples: [], start: leg.start, end: leg.end, leadIn: leg.leadIn,
-                                              leadOut: leg.leadOut)
-                plan.drafts.insert(leg, at: 0)
-                plan.drafts[1].start = leg.end
                 if isVisit { plan.anchorEnd = max(anchor.end, leg.start) }
+                // A silence of the mode of the ride that follows is that ride's estimated start (its lead-in,
+                // below), as in a single pass, not a row of its own.
+                if first.kind != .trip || first.mode != leg.mode || leg.mode.isSki {
+                    leg.stats = ItemStats.compute(samples: [], start: leg.start, end: leg.end, leadIn: leg.leadIn,
+                                                  leadOut: leg.leadOut)
+                    plan.drafts.insert(leg, at: 0)
+                    plan.drafts[1].start = leg.end
+                }
             } else if isVisit, first.kind == .trip, dt >= c.boundarySilence {
                 let boundary = TimelineSegmenter.boundary(before, first, c)
                 plan.anchorEnd = max(plan.anchorEnd ?? anchor.end, min(boundary, b.timestamp))

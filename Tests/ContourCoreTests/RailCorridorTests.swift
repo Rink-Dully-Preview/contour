@@ -116,4 +116,72 @@ final class RailCorridorTests: XCTestCase {
         XCTAssertFalse(network.serves(lineID: 1, stops: [], from: light, to: stations[4]))
         XCTAssertFalse(network.serves(lineID: 99, stops: [stations[1]], from: stations[0], to: stations[4]))
     }
+
+    // MARK: A8 (EP-11)
+
+    /// Home 150 m beside the first station, a bike ride along a street 150 m beside the track to a place
+    /// beside the third station, with no fixes for the first `hole` seconds.
+    private func bikeRide(hole: TimeInterval) -> [GeoSample] {
+        let home = Geo.destination(from: west, distance: 150, bearing: 165)
+        let there = Geo.destination(from: Geo.interpolate(west, east, 0.5), distance: 150, bearing: 165)
+        var t = TrackBuilder(seed: 21, start: S.t0, baseAltitude: 30)
+        t.stay(at: home, minutes: 20, interval: 10)
+        let leave = t.samples.last!.timestamp
+        t.travel([home, there], style: .cycle)
+        t.stay(at: there, minutes: 20, interval: 30)
+        let kept = t.samples.filter { $0.timestamp <= leave || $0.timestamp >= leave.addingTimeInterval(hole) }
+        return EngineScenarios.filtered(kept)
+    }
+
+    func testAHoleAtTheStartOfABikeRideAlongTheTracksIsNotATrain() {
+        // 100 s ends between stations; 330 s (1.5 km at bicycle speed) ends right beside the second station.
+        for hole in [100.0, 150, 240, 330] {
+            let ride = bikeRide(hole: hole)
+            let results = [("single pass", TimelineSegmenter.segment(ride, context: context)),
+                           ("recorder", TraceReplay.simulateRecorder(ride, context: context))]
+            for (name, drafts) in results {
+                let text = "\(Int(hole)) s hole, \(name)\n\(TraceReplay.describe(drafts))"
+                XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], text)
+                XCTAssertEqual(EngineScenarios.modes(drafts), [.cycling], text)
+                XCTAssertNil(drafts[1].routeName, text)
+                // The hole is the ride's estimated start, and the ride has its full length.
+                XCTAssertEqual(drafts[1].stats.distance, 3_000, accuracy: 250, text)
+                XCTAssertEqual(drafts[1].estimatedDistance, hole * 4.6, accuracy: 250, text)
+            }
+        }
+    }
+
+    func testASilenceIsATrainOnlyBetweenTwoStations() {
+        let network = TransitNetwork(lines: [line])
+        let stations = line.stations.map(\.point)
+        let beside = { (p: GeoPoint) in Geo.destination(from: p, distance: 150, bearing: 165) }
+        // Station to station: the line.
+        XCTAssertEqual(network.line(connecting: beside(stations[0]), beside(stations[2]), within: 350)?.name, "Test Line")
+        // One end between two stations (750 m from each), or both ends at the same station: no line.
+        let between = beside(Geo.interpolate(stations[1], stations[2], 0.5))
+        XCTAssertNil(network.line(connecting: beside(stations[0]), between, within: 350))
+        XCTAssertNil(network.line(connecting: stations[1], beside(stations[1]), within: 350))
+        let none = ClassifierContext(transit: network)
+        XCTAssertNil(ActivityClassifier.silentMode(distance: 2_250, duration: 300, start: beside(stations[0]),
+                                                   end: between, context: none))
+        XCTAssertEqual(ActivityClassifier.impliedMode(distance: 2_250, duration: 300, start: beside(stations[0]),
+                                                      end: between, context: none), .unknown)
+        XCTAssertEqual(ActivityClassifier.silentMode(distance: 3_000, duration: 300, start: beside(stations[0]),
+                                                     end: beside(stations[2]), context: none), .train)
+    }
+
+    func testAnUnrecordedRideFromStationToStationIsStillANamedTrainLeg() {
+        // Two dense stays beside the first and the fourth station, six silent minutes between them.
+        let home = Geo.destination(from: west, distance: 150, bearing: 165)
+        let there = Geo.destination(from: Geo.interpolate(west, east, 0.75), distance: 200, bearing: 165)
+        var t = TrackBuilder(seed: 22, start: S.t0, baseAltitude: 30)
+        t.stay(at: home, minutes: 20, interval: 5)
+        t.silent(minutes: 6, thenAt: there)
+        t.stay(at: there, minutes: 20, interval: 5)
+        let drafts = TimelineSegmenter.segment(EngineScenarios.filtered(t.samples), context: context)
+        XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], TraceReplay.describe(drafts))
+        XCTAssertEqual(drafts[1].mode, .train)
+        XCTAssertEqual(drafts[1].routeName, "Test Line")
+        XCTAssertTrue(drafts[1].hasEstimatedSegments)
+    }
 }
