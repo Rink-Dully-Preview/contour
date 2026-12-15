@@ -529,7 +529,7 @@ enum TimelineSegmenter {
             let lead = isTrip ? drafts[i].leadIn : nil
             let out = isTrip ? drafts[i].leadOut : nil
             drafts[i].stats = ItemStats.compute(samples: drafts[i].samples, start: drafts[i].start,
-                                                end: drafts[i].end, leadIn: lead, leadOut: out)
+                                                end: drafts[i].end, leadIn: lead, leadOut: out, isVisit: !isTrip)
             if isTrip {
                 let line = EstimatedGaps.line(samples: drafts[i].samples, start: drafts[i].start, end: drafts[i].end,
                                               leadIn: lead, leadOut: out)

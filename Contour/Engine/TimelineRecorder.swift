@@ -176,7 +176,7 @@ final class TimelineRecorder {
                 free.removeAll { taken.contains($0.timestamp) }
                 anchorItem.endDate = end
                 anchorItem.stats = ItemStats.compute(samples: anchorItem.sortedSamples.map(\.geoSample),
-                                                     start: anchorItem.startDate, end: end)
+                                                     start: anchorItem.startDate, end: end, isVisit: true)
             }
         }
         guard !drafts.isEmpty else {
