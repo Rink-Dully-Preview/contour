@@ -514,7 +514,22 @@ enum TimelineSegmenter {
             return skiLegs(samples, skiSegments)
         }
         return ModeDecoder.decode(samples, context: context).map { leg in
-            var d = tripDraft(Array(samples[leg.range]), mode: leg.mode, confidence: leg.confidence)
+            var d: SegmentDraft
+            if leg.range.isEmpty, let entry = leg.entry, let exit = leg.exit {
+                // One silence between two fixes its neighbours own: a leg without fixes, like a boundary gap.
+                d = gapLeg(from: samples[entry], to: samples[exit], mode: leg.mode, confidence: leg.confidence)
+            } else {
+                d = tripDraft(Array(samples[leg.range]), mode: leg.mode, confidence: leg.confidence)
+                if let entry = leg.entry {
+                    // It starts at the silence, just after the fix before it (which the previous leg keeps).
+                    let silence = d.start.timeIntervalSince(samples[entry].timestamp)
+                    d.start = samples[entry].timestamp.addingTimeInterval(min(1, silence / 2))
+                }
+                if let exit = leg.exit {
+                    d.leadOut = samples[exit].point
+                    d.end = samples[exit].timestamp
+                }
+            }
             d.modeCandidates = leg.candidates
             return d
         }
@@ -554,21 +569,32 @@ enum TimelineSegmenter {
                      radius: 0, confidence: confidence)
     }
 
-    /// Neighbouring trips with the same mode are one trip (except ski legs, where each run counts).
+    /// Neighbouring trips with the same mode are one trip (except ski legs, where each run counts). A leg without
+    /// fixes joins a neighbour of its mode too: the silence becomes an estimated stretch of that trip.
     static func mergeSameModeTrips(_ drafts: [SegmentDraft]) -> [SegmentDraft] {
         var out: [SegmentDraft] = []
         for d in drafts {
-            if var last = out.last, last.kind == .trip, d.kind == .trip, last.mode == d.mode,
-               !d.mode.isSki, !last.samples.isEmpty, !d.samples.isEmpty {
-                last.samples += d.samples
-                last.end = d.end
-                last.confidence = (last.confidence + d.confidence) / 2
-                var seen = Set<TransportMode>()
-                last.modeCandidates = (last.modeCandidates + d.modeCandidates).filter { seen.insert($0).inserted }
-                out[out.count - 1] = last
-            } else {
+            guard var last = out.last, last.kind == .trip, d.kind == .trip, last.mode == d.mode, !d.mode.isSki,
+                  !(last.samples.isEmpty && d.samples.isEmpty) else {
                 out.append(d)
+                continue
             }
+            if last.samples.isEmpty {
+                // The silence leads into the trip: the trip starts where the silence did.
+                var merged = d
+                merged.start = last.start
+                merged.confidence = d.confidence
+                out[out.count - 1] = merged
+                continue
+            }
+            if !d.samples.isEmpty { last.confidence = (last.confidence + d.confidence) / 2 }
+            last.samples += d.samples
+            last.end = d.end
+            // The line ends where the later part ends.
+            last.leadOut = d.leadOut
+            var seen = Set<TransportMode>()
+            last.modeCandidates = (last.modeCandidates + d.modeCandidates).filter { seen.insert($0).inserted }
+            out[out.count - 1] = last
         }
         return out
     }

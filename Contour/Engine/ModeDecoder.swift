@@ -3,11 +3,18 @@ import Foundation
 /// Duration-constrained Viterbi over windows of the entire trip between stays.
 enum ModeDecoder {
     struct Leg {
+        /// The fixes the leg owns. Empty for a leg that is one silence between two fixes its neighbours own.
         let range: Range<Int>
         let mode: TransportMode
         let confidence: Double
         /// The other modes this stretch supports, best first, without `.unknown` (for the one-tap strip).
         var candidates: [TransportMode] = []
+        /// The leg starts with a silence: the index of the last fix before it. That fix belongs to the leg
+        /// before (it was recorded there, at the platform or the tunnel mouth), but this leg starts from it.
+        var entry: Int?
+        /// The leg ends with a silence: the index of the first fix after it, which the next leg owns. The leg's
+        /// line and distance run on to that fix, so the hop is not booked to the next leg.
+        var exit: Int?
     }
 
     private struct Frame {
@@ -16,11 +23,31 @@ enum ModeDecoder {
         let duration: TimeInterval
         let scores: [TransportMode: Double]
         let confidenceLimit: Double
+        /// One silence between two fixes, with nothing observed in it.
+        let isGap: Bool
     }
 
+    /// One leg as the Viterbi pass chose it, before fixes at silences are handed to the right owner.
+    private struct Decoded {
+        /// First fix of the first frame and last fix of the last frame (the next leg's first fix).
+        let first: Int
+        let last: Int
+        let mode: TransportMode
+        let confidence: Double
+        /// Each mode's summed evidence over the leg, in the order of `modes`.
+        let support: [Double]
+        let startsWithGap: Bool
+        let endsWithGap: Bool
+        /// Every frame is a silence: the evidence says nothing about how the leg was travelled.
+        let isSilent: Bool
+    }
+
+    /// The fixed order every ranking falls back to, so equal evidence gives the same result on every run.
     private static let modes: [TransportMode] = [
         .walking, .running, .cycling, .driving, .bus, .train, .subway, .airplane, .unknown,
     ]
+    /// A silence carries no evidence, so its alternatives are offered in the order people ride through one.
+    private static let silentRanking: [TransportMode] = [.subway, .train, .bus, .driving, .cycling, .running, .walking]
 
     static func decode(_ samples: [GeoSample], context: ClassifierContext) -> [Leg] {
         guard samples.count > 1 else {
@@ -32,32 +59,75 @@ enum ModeDecoder {
     /// The decoded legs, with a ranked fallback where the evidence was weak: a leg that covers real ground is
     /// never left as `.unknown` (it takes the best-supported plausible mode at low confidence, so the row shows
     /// "Train ?" with the one-tap strip rather than "Trip"), and no leg keeps a mode its speed rules out
-    /// (300 m in a minute is not a walk). `.unknown` stays only for short, genuinely ambiguous legs.
-    private static func refine(_ decoded: [(leg: Leg, support: [TransportMode: Double])],
-                               _ samples: [GeoSample]) -> [Leg] {
-        decoded.map { item in
-            let leg = item.leg
-            let piece = Array(samples[leg.range])
+    /// (300 m in a minute is not a walk). `.unknown` stays only for short, genuinely ambiguous legs and for
+    /// silences nothing explains.
+    ///
+    /// A leg is measured from its first fix to the first fix of the next leg, so a leg that is one silence has
+    /// the silence's length and time, not the zero of the single fix before it.
+    private static func refine(_ decoded: [Decoded], _ samples: [GeoSample]) -> [Leg] {
+        var legs: [Leg] = []
+        for (i, item) in decoded.enumerated() {
+            let isLast = i == decoded.count - 1
+            // The fix before a silence stays with the leg it was recorded in.
+            let handsOver = i > 0 && item.startsWithGap
+            let nextHandsOver = !isLast && decoded[i + 1].startsWithGap
+            let lower = item.first + (handsOver ? 1 : 0)
+            let upper = isLast || nextHandsOver ? item.last + 1 : item.last
+            var leg = Leg(range: lower..<upper, mode: item.mode, confidence: item.confidence)
+            leg.entry = handsOver ? item.first : nil
+            leg.exit = !isLast && item.endsWithGap && !nextHandsOver ? item.last : nil
+
+            let span = Array(samples[item.first...item.last])
             // Simplified first: the raw path length of jittery fixes can be several times the real distance.
-            let distance = Geo.pathLength(Geo.simplify(piece.map(\.point), tolerance: 15))
-            let duration = (piece.last?.timestamp ?? Date()).timeIntervalSince(piece.first?.timestamp ?? Date())
+            let distance = Geo.pathLength(Geo.simplify(span.map(\.point), tolerance: 15))
+            let duration = span[span.count - 1].timestamp.timeIntervalSince(span[0].timestamp)
             let implied = duration > 0 ? distance / duration : 0
-            let p85 = Stats.percentile(piece.map(\.speed).filter { $0 >= 0 }, 0.85)
-            let ranked = item.support.filter { $0.key != .unknown }.sorted { $0.value > $1.value }.map(\.key)
+            // Doppler speeds of its own fixes; the fixes around a silence say nothing about the ride inside it.
+            let speeds = item.isSilent ? [] : samples[leg.range].map(\.speed).filter { $0 >= 0 }
+            let p85 = Stats.percentile(speeds, 0.85)
+            let ranked = item.isSilent ? silentRanking : Self.ranked(item.support)
             let allowed = ranked.filter { Self.plausible($0, implied: implied, p85: p85, distance: distance) }
-            var out = leg
-            out.candidates = Array((allowed + ranked.filter { !allowed.contains($0) }).prefix(5))
-            if leg.mode == .unknown, distance >= 200, duration >= 45, let best = allowed.first {
-                out = Leg(range: leg.range, mode: best, confidence: min(0.3, leg.confidence + 0.2),
-                          candidates: out.candidates)
-            } else if leg.mode != .unknown, !leg.mode.isSki,
-                      !Self.plausible(leg.mode, implied: implied, p85: p85, distance: distance),
-                      let best = allowed.first {
-                out = Leg(range: leg.range, mode: best, confidence: min(0.35, leg.confidence),
-                          candidates: out.candidates)
+            leg.candidates = Array((allowed + ranked.filter { !allowed.contains($0) }).prefix(5))
+            if item.mode == .unknown, !item.isSilent, distance >= 200, duration >= 45, let best = allowed.first {
+                leg = Leg(range: leg.range, mode: best, confidence: min(0.3, item.confidence + 0.2),
+                          candidates: leg.candidates, entry: leg.entry, exit: leg.exit)
+            } else if item.mode != .unknown, !item.mode.isSki,
+                      !Self.plausible(item.mode, implied: implied, p85: p85, distance: distance) {
+                // A silence that cannot be what the decoder took it for is unexplained, not a guess.
+                let fallback = item.isSilent ? TransportMode.unknown : allowed.first
+                if let best = fallback {
+                    leg = Leg(range: leg.range, mode: best, confidence: best == .unknown ? 0 : min(0.35, item.confidence),
+                              candidates: leg.candidates, entry: leg.entry, exit: leg.exit)
+                }
             }
-            return out
+            legs.append(leg)
         }
+        // An unexplained silence inside a ride is most likely the ride going on (a road tunnel, an arcade): it
+        // takes the mode of the leg before or after when its speed allows that, and is drawn as estimated.
+        for (i, item) in decoded.enumerated() where item.isSilent && legs[i].mode == .unknown {
+            let distance = Geo.distance(samples[item.first], samples[item.last])
+            let duration = samples[item.last].timestamp.timeIntervalSince(samples[item.first].timestamp)
+            guard duration > 0 else { continue }
+            let neighbours = [i - 1, i + 1].filter { legs.indices.contains($0) && !decoded[$0].isSilent }
+            let fits = neighbours.map { legs[$0].mode }.first { mode in
+                mode != .unknown && !mode.isSki
+                    && Self.plausible(mode, implied: distance / duration, p85: 0, distance: distance)
+            }
+            guard let mode = fits else { continue }
+            legs[i] = Leg(range: legs[i].range, mode: mode, confidence: 0.2, candidates: legs[i].candidates,
+                          entry: legs[i].entry, exit: legs[i].exit)
+        }
+        return legs
+    }
+
+    /// Modes by summed evidence, best first, without `.unknown`. Equal evidence (normal for sparse legs, where
+    /// most modes sit on the floor) keeps the fixed order of `modes`, never a dictionary's.
+    static func ranked(_ support: [Double]) -> [TransportMode] {
+        let indices = modes.indices.filter { modes[$0] != .unknown }
+        let sorted = indices.sorted { a, b in
+            support[a] != support[b] ? support[a] > support[b] : a < b
+        }
+        return sorted.map { modes[$0] }
     }
 
     /// Whether a leg's speeds allow a mode at all (generous bounds: GPS speed spikes are common). `p85` is the
@@ -77,8 +147,7 @@ enum ModeDecoder {
         }
     }
 
-    private static func viterbi(_ samples: [GeoSample], context: ClassifierContext)
-        -> [(leg: Leg, support: [TransportMode: Double])] {
+    private static func viterbi(_ samples: [GeoSample], context: ClassifierContext) -> [Decoded] {
         let track = ModeTrack(samples)
         let frames = observations(track, context: context)
         let boundaries = [0.0] + frames.map { track.times[$0.end] }
@@ -134,22 +203,22 @@ enum ModeDecoder {
 
         var end = frames.count
         var current = modes.indices.max { paths[end * width + $0].score < paths[end * width + $1].score }
-        var legs: [(leg: Leg, support: [TransportMode: Double])] = []
+        var legs: [Decoded] = []
         while let m = current, end > 0 {
             let path = paths[end * width + m]
             let mode = modes[m]
             let elapsed = boundaries[end] - boundaries[path.start]
-            let confidence = frames[path.start..<end].reduce(0.0) { sum, frame in
+            let own = frames[path.start..<end]
+            let confidence = own.reduce(0.0) { sum, frame in
                 let confidence = ActivityClassifier.confidence(in: mode, scores: frame.scores, sparse: false)
                 return sum + frame.duration * min(frame.confidenceLimit, confidence)
             } / max(1, elapsed)
-            let upper = end == frames.count ? samples.count : frames[end].start
             // Each mode's summed evidence over the leg, for the ranked fallback and the one-tap strip.
-            var support: [TransportMode: Double] = [:]
-            for (k, other) in modes.enumerated() {
-                support[other] = prefix[end * width + k] - prefix[path.start * width + k]
-            }
-            legs.append((Leg(range: frames[path.start].start..<upper, mode: mode, confidence: confidence), support))
+            let support = modes.indices.map { prefix[end * width + $0] - prefix[path.start * width + $0] }
+            legs.append(Decoded(first: frames[path.start].start, last: frames[end - 1].end, mode: mode,
+                                confidence: confidence, support: support,
+                                startsWithGap: frames[path.start].isGap, endsWithGap: frames[end - 1].isGap,
+                                isSilent: own.allSatisfy(\.isGap)))
             end = path.start
             current = path.previous
         }
@@ -292,7 +361,7 @@ enum ModeDecoder {
                 }
             }
             frames.append(Frame(start: start, end: end, duration: duration, scores: score,
-                                confidenceLimit: confidenceLimit))
+                                confidenceLimit: confidenceLimit, isGap: gap))
             start = end
         }
         return frames
