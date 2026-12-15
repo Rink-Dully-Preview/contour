@@ -145,11 +145,8 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
         let config = PowerPolicy.config(for: state, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         manager.desiredAccuracy = accuracy(config.accuracy)
         manager.distanceFilter = config.distanceFilter
-        if config.standardUpdates {
-            manager.startUpdatingLocation()
-        } else {
-            manager.stopUpdatingLocation()
-        }
+        // Every state keeps standard updates on; only `stop()` (the person turning tracking off) ends them.
+        manager.startUpdatingLocation()
         if let radius = config.wakeRegionRadius, let anchor = policy.anchor {
             monitorWakeRegion(center: anchor, radius: radius)
         } else {
@@ -165,7 +162,6 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
         case .best: return kCLLocationAccuracyBest
         case .tenMeters: return kCLLocationAccuracyNearestTenMeters
         case .hundredMeters: return kCLLocationAccuracyHundredMeters
-        case .kilometer: return kCLLocationAccuracyKilometer
         case .threeKilometers: return kCLLocationAccuracyThreeKilometers
         }
     }

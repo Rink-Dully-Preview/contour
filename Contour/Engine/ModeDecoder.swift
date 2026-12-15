@@ -17,7 +17,7 @@ enum ModeDecoder {
         var exit: Int?
     }
 
-    private struct Frame {
+    fileprivate struct Frame {
         let start: Int
         let end: Int
         let duration: TimeInterval
@@ -298,6 +298,9 @@ enum ModeDecoder {
     }
 
     private static func observations(_ track: ModeTrack, context: ClassifierContext) -> [Frame] {
+        // The live recorder decodes the same growing journey every 45 s: frames whose inputs cannot have changed
+        // since the last pass are taken over as they were (`Cache`), and the loop resumes after them.
+        let reused = context.decoderCache?.frames(for: track)
         let times = track.times
         let samples = track.samples
         let sparse = track.typicalInterval > 25 || samples.count <= 2
@@ -325,8 +328,10 @@ enum ModeDecoder {
             }
             return n > 0 ? Double(on) / Double(n) : 0
         }
-        var frames: [Frame] = []
-        var start = 0, routeLow = 0, routeHigh = 0
+        var frames = reused?.frames ?? []
+        var windows = reused?.windows ?? []
+        var start = frames.last?.end ?? 0
+        var routeLow = windows.last?.low ?? 0, routeHigh = windows.last?.high ?? 0
         let last = samples.count - 1
         while start < last {
             let gap = track.intervals[start] >= track.silenceThreshold
@@ -402,8 +407,112 @@ enum ModeDecoder {
             }
             frames.append(Frame(start: start, end: end, duration: duration, scores: score,
                                 confidenceLimit: confidenceLimit, isGap: gap))
+            windows.append(Cache.Window(low: routeLow, high: routeHigh))
             start = end
         }
+        context.decoderCache?.store(frames: frames, windows: windows, for: track)
         return frames
+    }
+
+    /// What the decoder worked out on the live recorder's previous passes, so the next pass over the same
+    /// growing journey only decodes what is new (EP-15). The result is exactly what a fresh decode gives:
+    ///
+    /// - A frame is a function of the fixes from the piece's first fix to a little after its route window
+    ///   (Doppler fallbacks look 7 s ahead, tunnel candidates pair silences up to about 460 s apart), and of the
+    ///   piece's cadence and silence threshold. It is taken over only when the earlier piece is an exact prefix
+    ///   of this one, both pieces share those two values, and its window ended `horizon` before the earlier
+    ///   piece's newest fix.
+    /// - A piece seen before with exactly the same fixes gets its earlier drafts back (`drafts(for:)`).
+    ///
+    /// One cache belongs to one classifier context: anything the context knows (stations, remembered routes)
+    /// is part of every frame, so a changed context needs a new cache.
+    final class Cache {
+        struct Window: Equatable { let low: Int; let high: Int }
+
+        private struct Entry {
+            var samples: [GeoSample]
+            var typicalInterval: TimeInterval
+            var silenceThreshold: TimeInterval
+            var frames: [Frame] = []
+            var windows: [Window] = []
+            var drafts: [SegmentDraft]?
+        }
+
+        /// How long after a frame's window the earlier piece must go on before the frame is final.
+        static let horizon: TimeInterval = 600
+        /// Pieces remembered (the trips of one open tail), the most recently used last.
+        static let capacity = 16
+        private var entries: [Entry] = []
+        /// Tells caches apart for as long as anyone remembers one (an address can be reused).
+        let id = UUID()
+        private(set) var reusedFrames = 0
+        private(set) var reusedPieces = 0
+
+        init() {}
+
+        private func index(of samples: [GeoSample]) -> Int? {
+            guard let first = samples.first?.timestamp else { return nil }
+            return entries.lastIndex { $0.samples.first?.timestamp == first }
+        }
+
+        private func touch(_ i: Int) {
+            entries.append(entries.remove(at: i))
+        }
+
+        /// Drafts made before from exactly these fixes.
+        func drafts(for samples: [GeoSample]) -> [SegmentDraft]? {
+            guard let i = index(of: samples), let drafts = entries[i].drafts, entries[i].samples == samples
+            else { return nil }
+            touch(i)
+            reusedPieces += 1
+            return drafts
+        }
+
+        func store(drafts: [SegmentDraft], for samples: [GeoSample]) {
+            if let i = index(of: samples), entries[i].samples == samples {
+                entries[i].drafts = drafts
+                return
+            }
+            // A piece the decoder never framed (a ski day, a single fix): its drafts only. NaN never matches,
+            // so no frames are ever taken from it.
+            insert(Entry(samples: samples, typicalInterval: .nan, silenceThreshold: .nan, drafts: drafts))
+        }
+
+        private func insert(_ entry: Entry) {
+            if let i = index(of: entry.samples) { entries.remove(at: i) }
+            entries.append(entry)
+            if entries.count > Self.capacity { entries.removeFirst() }
+        }
+
+        fileprivate func frames(for track: ModeTrack) -> (frames: [Frame], windows: [Window])? {
+            guard let i = index(of: track.samples) else { return nil }
+            let entry = entries[i]
+            let old = entry.samples
+            guard entry.typicalInterval == track.typicalInterval, entry.silenceThreshold == track.silenceThreshold,
+                  old.count <= track.samples.count, track.samples[..<old.count].elementsEqual(old),
+                  let newest = old.last?.timestamp else { return nil }
+            if old.count == track.samples.count {
+                reusedFrames += entry.frames.count
+                return (entry.frames, entry.windows)
+            }
+            // Frames are in time order, so the final ones are a prefix.
+            let origin = old[0].timestamp
+            let limit = newest.timeIntervalSince(origin) - Self.horizon
+            var count = 0
+            while count < entry.frames.count {
+                let w = entry.windows[count]
+                let reach = max(w.high, entry.frames[count].end)
+                guard reach < old.count - 1, track.times[reach] <= limit else { break }
+                count += 1
+            }
+            guard count > 0 else { return nil }
+            reusedFrames += count
+            return (Array(entry.frames.prefix(count)), Array(entry.windows.prefix(count)))
+        }
+
+        fileprivate func store(frames: [Frame], windows: [Window], for track: ModeTrack) {
+            insert(Entry(samples: track.samples, typicalInterval: track.typicalInterval,
+                         silenceThreshold: track.silenceThreshold, frames: frames, windows: windows))
+        }
     }
 }

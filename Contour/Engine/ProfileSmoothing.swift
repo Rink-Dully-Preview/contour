@@ -2,7 +2,8 @@ import Foundation
 
 /// Smooths an elevation or speed profile for display: a 5-point median removes single-fix spikes (including at
 /// the ends), then a centred moving average over `halfWindow` metres of route removes sensor noise. The window
-/// shrinks symmetrically near the ends, so straight trends (a ski run, a climb) keep their true end values.
+/// is measured in metres, not fixes, and shrinks symmetrically near the ends, so straight trends (a ski run, a
+/// climb) keep their true values however unevenly they were sampled.
 enum ProfileSmoothing {
     static func smooth(_ values: [Double], cumulative: [Double], halfWindow: Double) -> [Double] {
         let n = values.count
@@ -22,25 +23,38 @@ enum ProfileSmoothing {
             for i in targets { median[i] = line.intercept + line.slope * cumulative[i] }
         }
 
-        // Prefix sums make each window average O(1); two pointers keep the window bounds O(n) overall.
-        var prefix = [0.0]
-        prefix.reserveCapacity(n + 1)
-        for v in median { prefix.append(prefix.last! + v) }
+        // The average over the window is taken along the route, not per fix (EF-15): the profile is a line between
+        // fixes, and its integral over [d - reach, d + reach] divided by the window's length is the mean. A fix
+        // cadence that changes (sparse here, dense there) then no longer bends a straight grade. The running
+        // integral makes each window O(1); two pointers keep the window bounds O(n) overall.
+        var area = [0.0]
+        area.reserveCapacity(n)
+        for k in 1..<n {
+            area.append(area[k - 1] + (median[k - 1] + median[k]) / 2 * (cumulative[k] - cumulative[k - 1]))
+        }
+        func integral(to x: Double, segment j: inout Int) -> Double {
+            while j + 2 < n && cumulative[j + 1] <= x { j += 1 }
+            let width = cumulative[j + 1] - cumulative[j]
+            let t = width > 0 ? Stats.clamp((x - cumulative[j]) / width, 0, 1) : 0
+            let value = median[j] + (median[j + 1] - median[j]) * t
+            return area[j] + (median[j] + value) / 2 * (x - cumulative[j])
+        }
         var out = median
-        var left = 0, right = 0
-        let total = cumulative[n - 1] - cumulative[0]
+        var low = 0, high = 0
         for i in 0..<n {
             let reach = min(halfWindow, cumulative[i] - cumulative[0], cumulative[n - 1] - cumulative[i])
-            guard reach > 0, total > 0 else { continue }
-            while cumulative[left] < cumulative[i] - reach { left += 1 }
-            if right < i { right = i }
-            while right + 1 < n && cumulative[right + 1] <= cumulative[i] + reach { right += 1 }
-            // Same number of points on both sides, so an even slope is not pulled towards one end.
-            let side = min(i - left, right - i)
-            guard side > 0 else { continue }
-            out[i] = (prefix[i + side + 1] - prefix[i - side]) / Double(2 * side + 1)
+            guard reach > 0 else { continue }
+            let from = integral(to: cumulative[i] - reach, segment: &low)
+            let to = integral(to: cumulative[i] + reach, segment: &high)
+            out[i] = (to - from) / (2 * reach)
         }
         return out
+    }
+
+    /// A speed profile: smoothed like any profile, and never below zero (the robust end line can extrapolate a
+    /// stop into a negative speed, EF-15).
+    static func smoothSpeeds(_ values: [Double], cumulative: [Double], halfWindow: Double) -> [Double] {
+        smooth(values, cumulative: cumulative, halfWindow: halfWindow).map { max(0, $0) }
     }
 
     /// Median of pairwise slopes, then median intercept. Points at the same distance (standing still) give no slope.

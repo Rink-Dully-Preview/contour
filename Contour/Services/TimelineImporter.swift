@@ -115,7 +115,7 @@ final class TimelineImporter {
                                                             sortBy: [SortDescriptor(\.startDate, order: .reverse)])
             let visits = ids.isEmpty ? [] : try destination.mainContext.fetch(descriptor)
             phase = .done(summary)
-            if !visits.isEmpty { Task { await model.nameVisits(visits, limit: 300) } }
+            if !visits.isEmpty { Task { await model.nameVisits(visits) } }
         } catch {
             model.fog.save()
             phase = .failed("Import stopped after saving \(summary.visits) visits and \(summary.trips) trips. \(error.localizedDescription)")

@@ -28,7 +28,11 @@ CLLocationManager ──► LocationEngine ──► AppModel.handle ──► K
 `allowsBackgroundLocationUpdates = true`, `pausesLocationUpdatesAutomatically = false` and a
 `CLBackgroundActivitySession`; a 60 s tick re-evaluates the state, and a paused manager is resumed at once. iOS
 relaunches the app in the background for visit, significant-change and region events, and `AppDelegate` resumes
-tracking. `CLVisit` arrivals and departures are also written into the tail as fixes, so a stay survives a silence.
+tracking. Standard updates run in every state (sleep only makes them coarse); only turning tracking off stops them.
+`CLVisit` arrivals and departures are also written into the tail as fixes, so a stay survives a silence; such a fix
+takes the altitude of the nearest stored fix in time, and with none its altitude is unknown
+(`GeoSample.hasAltitude`), which elevation stats leave out. The power policy's per-fix "near a station?" asks only
+for stations (MapKit's, cached per change, and the bundled network's), never the whole classifier context.
 
 ## Kalman filter (`KalmanFilter2D`)
 
@@ -69,6 +73,20 @@ both sides of it are in the tail, so a stretch closes whole (`RecorderTail.closa
 the last closed visit when the tail starts at the same place, so a stay split by the close is joined again, and
 judges a silence across the seam as a single pass would. `TimelineEditor.repairGhosts` folds old ghost trips on
 launch.
+
+The open tail can be a whole journey, so each 45 s pass is kept cheap without changing what it stores:
+- The recorder's classifier context carries a `ModeDecoder.Cache`. Decoder frames whose inputs cannot have changed
+  (the earlier pass's fixes are an exact prefix of this one's, the cadence and silence threshold are the same, and
+  the frame's window ended ten minutes before the earlier newest fix) are taken over; a trip piece with exactly the
+  same fixes gets its drafts back. Release replay: demo day 3.30 → 0.86 s, a 1.8 h ride 3.14 → 1.09 s
+  (`RecorderBenchmarkTests`, opt-in); `DecoderCacheTests` checks every pass equals a fresh decode.
+- A pass over exactly what the last quiet pass left (same tail start, closed item, fix count, newest fix, tail rows
+  and context) is skipped.
+- `AppModel` keeps one classifier context until MapKit stations or remembered routes change, or an hour passes; a
+  new context brings a new cache.
+
+Silence thresholds form a ladder (`SegmenterConfig.gapLegMinimumDistance`): 200 m is drawn as an estimated stretch,
+250 m at a stay boundary is a leg of its own, 500 m can be a subway or train ride with a mode of its own.
 
 ## Debug replay (`RawTrace`, `TraceReplay`)
 
@@ -120,7 +138,9 @@ segment (no overshoot or loops at hairpins) and resampled evenly. Estimated stre
 
 ## Ski days (`SkiAnalyzer`)
 
-Altitude (barometric) is smoothed and cut at zig-zag turning points (25 m). Falling legs at ski speed are runs, with
+Altitude (barometric) is despiked (a fix that leaves both agreeing neighbours faster than 10 m/s and by 30 m takes
+the line between them), smoothed and cut at zig-zag turning points (25 m). A fix without a measured speed (imports,
+filter restarts) takes distance over time across trustworthy neighbours within 5 s. Falling legs at ski speed are runs, with
 flat ends (queue, lunch) trimmed off; climbing legs are split at flat stretches (walks between lifts) and become lifts
 when steep (≥ 12%), straight (≥ 0.85) and steady. Gondola vs chairlift by speed (3.6 m/s). A trip is a ski day when it
 has at least two runs, one lift and 100 m of drop.
@@ -130,12 +150,16 @@ has at least two runs, one lift and 100 m of drop.
 Web Mercator tiles at zoom 19 (about 60 m across in Tokyo); each fix clears cells within 35 m along its path, and
 each cell keeps the date it was first cleared. The map draws one polygon over the view with merged cleared rectangles
 as holes. "% explored" groups cells by the district of their ~500 m parent tile (reverse geocoded slowly), against
-built-in areas for Tokyo's 23 wards or an estimate (≈). Explore adds milestones, a daily fact, new cells per day and a
+built-in areas for Tokyo's 23 wards or an estimate (≈). A district is keyed by country, prefecture and canonical name
+(`DistrictKey`, "JP|tokyo|shibuya"), so "Shibuya City" and "渋谷区" are one row and Chiba's Chuo Ward is not
+Tokyo's; it shows the spelling most of its tiles use. Tiles named before prefectures were stored are geocoded again,
+and cached area estimates moved to district keys (locality file version 2). Explore adds milestones, a daily fact, new cells per day and a
 visit/travel heatmap (counts per tile at a zoom that suits the view; tap a tile for its records).
 
 ## Self-learning places (`PlaceClusterer`, `PlaceLearner`)
 
-A closed visit joins the known place whose cluster it falls in. A place the person named reaches at least 150 m
+A closed visit joins the known place whose cluster it falls in (looked up by bounding box: only places centred
+within 1 km, or wider than 800 m, can reach it). A place the person named reaches at least 150 m
 (its radius plus 50 m) and wins over unnamed neighbours, and automatic naming never replaces a person's name.
 Renaming a visit names its place and relinks other visits in the same cluster, so later visits are named
 automatically. Naming failures (no key, Google errors, no point of interest) are not cached: they go to the naming log
@@ -151,4 +175,5 @@ where present; raw fixes inside an activity become its path, and stretches cover
 `TimelineSegmenter`. A trip's mode fuses Google's label (a prior that weakens as the path gets denser) with
 `ActivityClassifier`, and labels that break physics are overruled. `TimelineImporter` saves in batches, skips anything
 that overlaps stored items (so a second import adds nothing), links visits to known places, names Home/Work and
-Takeout places from Google, and names the rest in the background (at most 300 lookups per import).
+Takeout places from Google, and names the rest in the background (at most `AppModel.importNamingLookups`, 300,
+lookups per import).

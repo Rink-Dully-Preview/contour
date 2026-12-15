@@ -19,6 +19,7 @@ final class FogStore {
     private(set) var heatmap = HeatmapIndex()
     var selectedHeatmapCell: HeatmapCell?
     private(set) var localities: [UInt64: String] = [:]
+    /// Estimated areas (m²) by district key (`DistrictKey`), for districts the offline catalog lacks.
     private(set) var areaEstimates: [String: Double] = [:]
     private(set) var regions: [UInt64: ExploreRegion] = [:]
     private let directory: URL?
@@ -106,19 +107,6 @@ final class FogStore {
         return true
     }
 
-    /// Cleared rectangles inside a region, merged at a zoom that suits the region's size.
-    func clearedRectangles(in bounds: GeoBounds) -> [GeoBounds] {
-        let span = bounds.maxLongitude - bounds.minLongitude
-        let zoom = FogGrid.renderZoom(forLongitudeSpan: span)
-        let nw = FogGrid.tile(for: GeoPoint(bounds.maxLatitude, bounds.minLongitude))
-        let se = FogGrid.tile(for: GeoPoint(bounds.minLatitude, bounds.maxLongitude))
-        let visible = cells.filter { k in
-            let c = FogGrid.coordinates(of: k)
-            return c.x >= nw.x && c.x <= se.x && c.y >= nw.y && c.y <= se.y
-        }
-        return FogGrid.rectangles(for: FogGrid.aggregate(visible, toZoom: zoom), zoom: zoom)
-    }
-
     // MARK: Districts
 
     func setLocality(_ name: String, forTileOf point: GeoPoint) {
@@ -138,7 +126,11 @@ final class FogStore {
             let c = FogGrid.coordinates(of: k)
             parents.insert(FogGrid.key(x: c.x >> shift, y: c.y >> shift))
         }
-        let unknown = parents.filter { localities[$0] == nil }.prefix(limit)
+        // Unnamed tiles first, then tiles named before their prefecture was kept (EF-6): geocoding them again
+        // tells Chiba's Chuo from Tokyo's.
+        let unnamed = parents.filter { localities[$0] == nil }
+        let unscoped = parents.filter { localities[$0] != nil && regions[$0] == nil }
+        let unknown = Array((unnamed.sorted() + unscoped.sorted()).prefix(limit))
         guard !unknown.isEmpty else { return }
         let geocoder = CLGeocoder()
         for parent in unknown {
@@ -147,12 +139,13 @@ final class FogStore {
             let location = CLLocation(latitude: center.latitude, longitude: center.longitude)
             guard let mark = try? await geocoder.reverseGeocodeLocation(location).first else { continue }
             if let name = mark.locality ?? mark.subAdministrativeArea ?? mark.administrativeArea {
+                let region = ExploreRegion(administrativeArea: mark.administrativeArea, countryCode: mark.isoCountryCode)
                 localities[parent] = name
-                regions[parent] = ExploreRegion(administrativeArea: mark.administrativeArea,
-                                                countryCode: mark.isoCountryCode)
+                regions[parent] = region
                 dirty = true
-                if RegionAreaCatalog.area(for: name) == nil && areaEstimates[name] == nil {
-                    areaEstimates[name] = await estimateArea(of: name, region: mark.administrativeArea)
+                let key = DistrictKey.make(name: name, region: region)
+                if DistrictKey.catalogArea(key) == nil && areaEstimates[key] == nil {
+                    areaEstimates[key] = await estimateArea(of: name, region: mark.administrativeArea)
                 }
             }
             try? await Task.sleep(nanoseconds: 1_300_000_000)
@@ -181,9 +174,12 @@ final class FogStore {
 
     private struct LocalityFile: Codable {
         var tiles: [String: String]
+        /// Version 2 keys areas by district key; version 1 (no version) by the name as geocoded.
         var areas: [String: Double]
         var regions: [UInt64: ExploreRegion]?
+        var version: Int?
     }
+
 
     func load() {
         guard let url = cellsURL, let data = try? Data(contentsOf: url) else { return }
@@ -193,8 +189,13 @@ final class FogStore {
         if let lurl = localitiesURL, let ldata = try? Data(contentsOf: lurl),
            let file = try? JSONDecoder().decode(LocalityFile.self, from: ldata) {
             localities = Dictionary(uniqueKeysWithValues: file.tiles.compactMap { k, v in UInt64(k).map { ($0, v) } })
-            areaEstimates = file.areas
             regions = file.regions ?? [:]
+            if (file.version ?? 1) >= 2 {
+                areaEstimates = file.areas
+            } else {
+                areaEstimates = DistrictKey.migrateEstimates(file.areas, localities: localities, regions: regions)
+                dirty = true
+            }
         }
         version += 1
     }
@@ -204,7 +205,7 @@ final class FogStore {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let file = LocalityFile(tiles: Dictionary(uniqueKeysWithValues: localities.map { (String($0.key), $0.value) }),
-                                    areas: areaEstimates, regions: regions)
+                                    areas: areaEstimates, regions: regions, version: 2)
             try JSONEncoder().encode(file).write(to: lurl, options: .atomic)
             let data = FogCellFile.encode(cells: cells, firstSeen: firstSeen)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

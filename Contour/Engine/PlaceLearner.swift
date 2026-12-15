@@ -16,7 +16,7 @@ final class PlaceLearner {
     func attach(_ visit: TimelineItem) -> Place? {
         guard visit.isVisit else { return nil }
         if let place = visit.place { return place }
-        let places = context.allPlaces()
+        let places = context.places(near: visit.center)
         guard let match = PlaceClusterer.match(center: visit.center, radius: visit.radius, in: places.map(\.known)),
               let place = places.first(where: { $0.id == match.id }) else { return nil }
         link(visit, to: place)
@@ -47,7 +47,7 @@ final class PlaceLearner {
     func createPlace(for visit: TimelineItem, name: String, category: String?, source: String,
                      locality: String?) -> Place {
         let clean = PlaceNames.clean(name)
-        if let same = context.allPlaces().first(where: {
+        if let same = context.places(near: visit.center).first(where: {
             PlaceNames.same($0.name, clean) && Geo.distance($0.center, visit.center) <= 150
         }) {
             link(visit, to: same)
@@ -141,7 +141,7 @@ final class PlaceLearner {
 
     /// The name of a known place near a point, for live status before a visit is closed.
     func nearestName(to point: GeoPoint) -> String? {
-        let places = context.allPlaces()
+        let places = context.places(near: point)
         guard let m = PlaceClusterer.match(center: point, radius: 40, in: places.map(\.known)) else { return nil }
         return m.name
     }

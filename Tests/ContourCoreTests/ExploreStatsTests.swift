@@ -48,6 +48,55 @@ final class ExploreStatsTests: XCTestCase {
         XCTAssertEqual(report.districts.first?.representativeCell, key)
     }
 
+    /// EF-6: one row per district whatever the spelling, and a ward name counts toward Tokyo only in Tokyo.
+    func testDistrictsAreKeyedByPrefectureNotSpelling() {
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 18))!
+        let shibuya = [GeoPoint(35.6580, 139.7016), GeoPoint(35.6640, 139.6980)].map { FogGrid.key(for: $0) }
+        let chiba = FogGrid.key(for: GeoPoint(35.6074, 140.1065))
+        func tile(_ key: UInt64) -> UInt64 { FogGrid.parent(of: key, at: ExploreStats.localityZoom) }
+        XCTAssertNotEqual(tile(shibuya[0]), tile(shibuya[1]))
+        let tokyo = ExploreRegion(administrativeArea: "Tokyo", countryCode: "JP")
+        let localities = [tile(shibuya[0]): "Shibuya City", tile(shibuya[1]): "渋谷区", tile(chiba): "Chuo Ward"]
+        let regions = [tile(shibuya[0]): tokyo, tile(shibuya[1]): ExploreRegion(administrativeArea: "東京都", countryCode: "JP"),
+                       tile(chiba): ExploreRegion(administrativeArea: "Chiba", countryCode: "JP")]
+        let walk = ExploreTrack(start: now, end: now.addingTimeInterval(600), isVisit: false, mode: .walking,
+                                distance: 800, anchors: [], samples: [
+                                    GeoSample(timestamp: now, latitude: 35.6580, longitude: 139.7016),
+                                    GeoSample(timestamp: now.addingTimeInterval(600), latitude: 35.6640, longitude: 139.6980)])
+        let timeline = ExploreStats.timeline([walk], localities: localities, regions: regions, calendar: cal)
+        let report = ExploreStats.report(cells: Set(shibuya + [chiba]), firstSeen: [:], localities: localities,
+                                         estimates: ["JP|chiba|chuo": 44_000_000], regions: regions,
+                                         timeline: timeline, home: nil, now: now, calendar: cal)
+        let byKey = Dictionary(uniqueKeysWithValues: report.districts.map { ($0.key, $0) })
+        XCTAssertEqual(Set(byKey.keys), ["JP|tokyo|shibuya", "JP|chiba|chuo"])
+        let ward = try! XCTUnwrap(byKey["JP|tokyo|shibuya"])
+        XCTAssertEqual(ward.totalArea, 15.11 * 1_000_000)
+        XCTAssertFalse(ward.isApproximate)
+        XCTAssertEqual(ward.records.itemCount, 1)
+        // Chiba's Chuo Ward is not Tokyo's: its own estimate, and no part of Tokyo's progress.
+        XCTAssertEqual(byKey["JP|chiba|chuo"]?.totalArea, 44_000_000)
+        XCTAssertEqual(byKey["JP|chiba|chuo"]?.isApproximate, true)
+        let tokyoOnly = ExploreStats.report(cells: Set(shibuya), firstSeen: [:], localities: localities,
+                                            estimates: [:], regions: regions, timeline: timeline, home: nil,
+                                            now: now, calendar: cal)
+        XCTAssertEqual(report.tokyoFraction, tokyoOnly.tokyoFraction)
+        // Tiles named before regions were kept still read as Tokyo's wards.
+        XCTAssertEqual(DistrictKey.make(name: "Chuo City", region: nil), "JP|tokyo|chuo")
+        XCTAssertEqual(DistrictKey.make(name: "中央区", region: ExploreRegion(administrativeArea: "千葉県", countryCode: "JP")),
+                       "JP|chiba|chuo")
+    }
+
+    /// EF-6: estimates cached by name move to their district keys.
+    func testCachedEstimatesMigrateToDistrictKeys() {
+        let localities: [UInt64: String] = [1: "Yokohama", 2: "Chuo Ward", 3: "Chuo Ward"]
+        let regions: [UInt64: ExploreRegion] = [1: ExploreRegion(administrativeArea: "Kanagawa", countryCode: "JP"),
+                                                2: ExploreRegion(administrativeArea: "Chiba", countryCode: "JP")]
+        let migrated = DistrictKey.migrateEstimates(["Yokohama": 437_000_000, "Chuo Ward": 44_000_000],
+                                                    localities: localities, regions: regions)
+        XCTAssertEqual(migrated["JP|kanagawa|yokohama"], 437_000_000)
+        XCTAssertEqual(migrated["JP|chiba|chuo"], 44_000_000)
+    }
+
     func testHeatmapCountsDistinctItemsAtEveryZoomAndLatestFix() {
         let now = TestSupport.demoDay
         let point = GeoPoint(35.67, 139.70)
@@ -62,7 +111,7 @@ final class ExploreStatsTests: XCTestCase {
         let result = ExploreStats.timeline([visit, walk], localities: [parent: "Shibuya"], calendar: cal)
         XCTAssertEqual(result.walkingDistance, 50)
         XCTAssertEqual(result.activeDates, [now])
-        XCTAssertEqual(result.districtRecords["Shibuya"], ExploreRecords(itemCount: 2, latestDate: last.timestamp))
+        XCTAssertEqual(result.districtRecords["JP|tokyo|shibuya"], ExploreRecords(itemCount: 2, latestDate: last.timestamp))
         for zoom in HeatmapIndex.zooms {
             let cell = FogGrid.parent(of: key, at: zoom)
             XCTAssertEqual(result.heatmap.levels[zoom]?[cell]?.itemCount, 2)

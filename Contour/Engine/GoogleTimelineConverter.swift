@@ -40,8 +40,8 @@ enum GoogleTimelineConverter {
     }
 
     // Google times carry their own offsets. Absolute instants also keep trips intact across local midnight.
-    static func drafts(from data: GoogleTimelineData, context: ClassifierContext = ClassifierContext(),
-                       timeZone _: TimeZone) -> [ImportedDraft] {
+    static func drafts(from data: GoogleTimelineData, context: ClassifierContext = ClassifierContext())
+        -> [ImportedDraft] {
         conversion(from: data, context: context).drafts
     }
 

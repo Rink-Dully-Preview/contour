@@ -37,19 +37,45 @@ enum SkiAnalyzer {
     /// Lifts slower than this are chairlifts, faster ones gondolas or trams.
     static let gondolaSpeed = 3.6
 
+    /// How fast anyone on a mountain climbs or drops (m/s); a fix that leaves both neighbours faster than this
+    /// (and by at least `spikeHeight`) while they agree with each other is a bad altitude, not a turn.
+    static let spikeRate = 10.0
+    static let spikeHeight = 30.0
+
+    /// Altitudes with isolated spikes replaced by the line between their neighbours (EF-14), so one bad fix
+    /// does not survive the smoothing as a plateau and a false turn.
+    static func despiked(_ samples: [GeoSample]) -> [Double] {
+        var alt = samples.map(\.altitude)
+        guard alt.count >= 3 else { return alt }
+        for i in 1..<(alt.count - 1) {
+            let a = samples[i - 1], x = samples[i], b = samples[i + 1]
+            let before = x.timestamp.timeIntervalSince(a.timestamp)
+            let after = b.timestamp.timeIntervalSince(x.timestamp)
+            guard before > 0, after > 0 else { continue }
+            let rise = x.altitude - a.altitude, fall = x.altitude - b.altitude
+            let leaves = abs(rise) > max(spikeHeight, spikeRate * before)
+                && abs(fall) > max(spikeHeight, spikeRate * after) && (rise > 0) == (fall > 0)
+            let agree = abs(b.altitude - a.altitude) <= max(spikeHeight, spikeRate * (before + after))
+            guard leaves && agree else { continue }
+            alt[i] = a.altitude + (b.altitude - a.altitude) * before / (before + after)
+        }
+        return alt
+    }
+
     static func smoothedAltitudes(_ samples: [GeoSample], halfWindow: TimeInterval = 10) -> [Double] {
         guard !samples.isEmpty else { return [] }
+        let raw = despiked(samples)
         var out = [Double](repeating: 0, count: samples.count)
         var lo = 0, hi = 0
-        var sum = samples[0].altitude
+        var sum = raw[0]
         for i in samples.indices {
             let t = samples[i].timestamp
             while hi + 1 < samples.count && samples[hi + 1].timestamp.timeIntervalSince(t) <= halfWindow {
                 hi += 1
-                sum += samples[hi].altitude
+                sum += raw[hi]
             }
             while lo < i && t.timeIntervalSince(samples[lo].timestamp) > halfWindow {
-                sum -= samples[lo].altitude
+                sum -= raw[lo]
                 lo += 1
             }
             out[i] = sum / Double(hi - lo + 1)
@@ -102,8 +128,42 @@ enum SkiAnalyzer {
         return points
     }
 
+    /// Each fix's speed (m/s): the measured one, or, when it is unknown (-1 after a filter restart, or from an
+    /// import), the distance travelled over the time across the trustworthy fixes around it (EF-10): within
+    /// `halfWindow` on either side, never across a silence of more than 30 s or a fix vaguer than 30 m. A fix
+    /// with nothing trustworthy around it has speed 0, as an unknown speed always had.
+    static func speeds(_ samples: [GeoSample], halfWindow: TimeInterval = 5) -> [Double] {
+        func trusted(_ i: Int) -> Bool {
+            samples[i].hasValidPosition && samples[i].horizontalAccuracy >= 0 && samples[i].horizontalAccuracy <= 30
+        }
+        func joined(_ a: Int, _ b: Int) -> Bool {
+            let dt = samples[b].timestamp.timeIntervalSince(samples[a].timestamp)
+            return dt > 0 && dt <= 30
+        }
+        var out = [Double](repeating: 0, count: samples.count)
+        for i in samples.indices {
+            let s = samples[i]
+            if s.speed.isFinite && s.speed >= 0 {
+                out[i] = s.speed
+                continue
+            }
+            guard trusted(i) else { continue }
+            var lo = i, hi = i
+            // At least the next fix on each side, then on out to the window.
+            while lo > 0, trusted(lo - 1), joined(lo - 1, lo),
+                  lo == i || s.timestamp.timeIntervalSince(samples[lo - 1].timestamp) <= halfWindow { lo -= 1 }
+            while hi + 1 < samples.count, trusted(hi + 1), joined(hi, hi + 1),
+                  hi == i || samples[hi + 1].timestamp.timeIntervalSince(s.timestamp) <= halfWindow { hi += 1 }
+            let dt = samples[hi].timestamp.timeIntervalSince(samples[lo].timestamp)
+            guard dt > 0 else { continue }
+            out[i] = Geo.pathLength(samples[lo...hi].map(\.point)) / dt
+        }
+        return out
+    }
+
     static func segment(_ samples: [GeoSample]) -> [SkiSegment] {
         guard samples.count > 3 else { return [] }
+        let speed = speeds(samples)
         let alt = smoothedAltitudes(samples)
         let turns = turningPoints(alt)
         var segments: [SkiSegment] = []
@@ -130,25 +190,25 @@ enum SkiAnalyzer {
                     tailHigh = max(tailHigh, prev)
                     e0 -= 1
                 }
-                if s0 > a + 1 { segments.append(measure(samples, alt, a, s0, kind: .other)) } else { s0 = a }
-                var seg = measure(samples, alt, s0, e0, kind: .other)
+                if s0 > a + 1 { segments.append(measure(samples, speed, alt, a, s0, kind: .other)) } else { s0 = a }
+                var seg = measure(samples, speed, alt, s0, e0, kind: .other)
                 if seg.averageSpeed >= 2.0 && seg.maxSpeed >= 4 && seg.verticalDrop >= 30 { seg.kind = .run }
                 segments.append(seg)
-                if e0 < b - 1 { segments.append(measure(samples, alt, e0, b, kind: .other)) }
+                if e0 < b - 1 { segments.append(measure(samples, speed, alt, e0, b, kind: .other)) }
             } else if dz >= turnThreshold {
                 // One climb can hold two lifts with a walk and a queue between them: cut at flat stretches.
                 for part in climbParts(samples, alt, a, b) {
                     if part.flat {
-                        segments.append(measure(samples, alt, part.start, part.end, kind: .other))
+                        segments.append(measure(samples, speed, alt, part.start, part.end, kind: .other))
                     } else {
-                        segments += liftCandidate(samples, alt, part.start, part.end)
+                        segments += liftCandidate(samples, speed, alt, part.start, part.end)
                     }
                 }
             } else {
-                segments.append(measure(samples, alt, a, b, kind: .other))
+                segments.append(measure(samples, speed, alt, a, b, kind: .other))
             }
         }
-        return mergeInterruptedRuns(segments, samples: samples, altitude: alt)
+        return mergeInterruptedRuns(segments, samples: samples, speed: speed, altitude: alt)
     }
 
     /// Splits a climbing stretch at flat parts that last 40 s or more (walking between lifts, queues).
@@ -186,17 +246,18 @@ enum SkiAnalyzer {
     }
 
     /// A climbing part is a lift when it is steep, straight and steady; the queue at its foot is trimmed off.
-    static func liftCandidate(_ samples: [GeoSample], _ alt: [Double], _ a: Int, _ b: Int) -> [SkiSegment] {
+    static func liftCandidate(_ samples: [GeoSample], _ speed: [Double], _ alt: [Double], _ a: Int, _ b: Int)
+        -> [SkiSegment] {
         var out: [SkiSegment] = []
         var liftStart = a
         while liftStart < b - 1 && alt[liftStart + 1] - alt[a] < 3 { liftStart += 1 }
         liftStart = max(a, liftStart - 1)
-        if liftStart > a + 1 { out.append(measure(samples, alt, a, liftStart, kind: .other)) }
-        var seg = measure(samples, alt, liftStart, b, kind: .other)
+        if liftStart > a + 1 { out.append(measure(samples, speed, alt, a, liftStart, kind: .other)) }
+        var seg = measure(samples, speed, alt, liftStart, b, kind: .other)
         let displacement = Geo.distance(samples[liftStart].point, samples[b].point)
         let straight = seg.distance > 0 ? displacement / seg.distance : 0
         let grade = displacement > 0 ? seg.verticalGain / displacement : 0
-        let speeds = samples[liftStart...b].map { max(0, $0.speed) }.filter { $0 > 0.4 }
+        let speeds = speed[liftStart...b].filter { $0 > 0.4 }
         let mean = Stats.mean(speeds)
         let variation = mean > 0 ? Stats.standardDeviation(speeds) / mean : 1
         if seg.averageSpeed >= 0.8 && seg.averageSpeed <= 8 && straight >= 0.85 && grade >= 0.12
@@ -208,7 +269,7 @@ enum SkiAnalyzer {
     }
 
     /// A short stop in the middle of a run (or a few metres of climbing) should not split it in two.
-    private static func mergeInterruptedRuns(_ input: [SkiSegment], samples: [GeoSample],
+    private static func mergeInterruptedRuns(_ input: [SkiSegment], samples: [GeoSample], speed: [Double],
                                              altitude: [Double]) -> [SkiSegment] {
         var segs = input
         var i = 1
@@ -216,7 +277,7 @@ enum SkiAnalyzer {
             let prev = segs[i - 1], mid = segs[i], next = segs[i + 1]
             if prev.kind == .run && next.kind == .run && mid.kind == .other && mid.duration < 120
                 && mid.verticalGain < 30 {
-                var merged = measure(samples, altitude, prev.start, next.end, kind: .run)
+                var merged = measure(samples, speed, altitude, prev.start, next.end, kind: .run)
                 merged.kind = .run
                 segs.replaceSubrange((i - 1)...(i + 1), with: [merged])
             } else {
@@ -226,14 +287,14 @@ enum SkiAnalyzer {
         return segs
     }
 
-    private static func measure(_ samples: [GeoSample], _ alt: [Double], _ a: Int, _ b: Int,
+    private static func measure(_ samples: [GeoSample], _ speed: [Double], _ alt: [Double], _ a: Int, _ b: Int,
                                 kind: SkiSegment.Kind) -> SkiSegment {
         var seg = SkiSegment(kind: kind, start: a, end: b)
         let slice = Array(samples[a...b])
         seg.distance = Geo.pathLength(slice.map(\.point))
         seg.duration = slice.last!.timestamp.timeIntervalSince(slice.first!.timestamp)
         seg.averageSpeed = seg.duration > 0 ? seg.distance / seg.duration : 0
-        let speeds = slice.map { max(0, $0.speed) }
+        let speeds = Array(speed[a...b])
         if speeds.count >= 3 {
             var filtered: [Double] = []
             for i in 1..<(speeds.count - 1) { filtered.append([speeds[i - 1], speeds[i], speeds[i + 1]].sorted()[1]) }
@@ -271,7 +332,7 @@ enum SkiAnalyzer {
                 break
             }
         }
-        s.topAltitude = samples.map(\.altitude).max() ?? 0
+        s.topAltitude = despiked(samples).max() ?? 0
         return s
     }
 
