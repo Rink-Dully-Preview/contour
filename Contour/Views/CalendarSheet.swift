@@ -71,7 +71,8 @@ struct CalendarSheet: View {
                 .foregroundStyle(Theme.primary)
                 .frame(width: 36, height: 36)
                 .background(Circle().fill(Theme.surface))
-                .contentShape(Circle())
+                .frame(width: Theme.minTap, height: Theme.minTap)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressScale())
         .accessibilityLabel(label)

@@ -239,7 +239,7 @@ struct InsightDistanceChart: View {
         AxisMarks(values: ticks) { (tick: AxisValue) in
             AxisValueLabel {
                 if let offset = tick.as(Double.self) {
-                    Text(tickLabel(Int(offset))).font(Theme.num(10)).foregroundStyle(Theme.secondary)
+                    Text(tickLabel(Int(offset))).font(Theme.num(11)).foregroundStyle(Theme.secondary)
                 }
             }
         }
@@ -248,7 +248,7 @@ struct InsightDistanceChart: View {
     private var yAxis: some AxisContent {
         AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
             AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-            AxisValueLabel().font(Theme.num(10)).foregroundStyle(Theme.secondary)
+            AxisValueLabel().font(Theme.num(11)).foregroundStyle(Theme.secondary)
         }
     }
 
@@ -417,7 +417,7 @@ struct InsightProfile: View {
         AxisMarks(values: [0, 6, 12, 18, 23]) { (value: AxisValue) in
             AxisValueLabel {
                 if let hour = value.as(Int.self) {
-                    Text(String(format: "%02d", hour)).font(Theme.num(10)).foregroundStyle(Theme.secondary)
+                    Text(String(format: "%02d", hour)).font(Theme.num(11)).foregroundStyle(Theme.secondary)
                 }
             }
         }
@@ -426,7 +426,7 @@ struct InsightProfile: View {
     private var countAxis: some AxisContent {
         AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
             AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-            AxisValueLabel().font(Theme.num(10)).foregroundStyle(Theme.secondary)
+            AxisValueLabel().font(Theme.num(11)).foregroundStyle(Theme.secondary)
         }
     }
 }
