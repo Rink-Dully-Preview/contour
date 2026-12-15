@@ -39,7 +39,9 @@ struct PowerConfig: Equatable, Sendable {
 /// and CoreMotion, `CLVisit` departures, significant changes or leaving the wake region bring it straight back.
 /// Moving more than 60 m from the anchor (more when the fix itself is vague, so indoor drift does not wake it),
 /// or CoreMotion reporting steady movement, wakes it to active; sustained speed above 9 m/s goes to precision.
-/// It never sleeps in a vehicle (a train held at a signal, a bus in traffic).
+/// It does not sleep in a vehicle: never while CoreMotion says "automotive", and, because a train held at a signal
+/// or a bus at a terminus is usually reported as "stationary", only after the longer station delay once a ride
+/// was seen, unless the person has walked since.
 struct PowerPolicy: Sendable {
     var idleAfter: TimeInterval = 120
     var sleepAfter: TimeInterval = 360
@@ -53,6 +55,8 @@ struct PowerPolicy: Sendable {
     private(set) var anchorSince: Date?
     private var fastSince: Date?
     private var inVehicle = false
+    /// The last sign of a ride (an automotive hint or vehicle speed) that no walking has followed yet.
+    private var lastRide: Date?
     private var nearTransit = false
 
     init() {}
@@ -87,7 +91,7 @@ struct PowerPolicy: Sendable {
         let previous = state
         let hinted = Self.isMovingHint(sample.motion, sample.motionConfidence)
         let moving = (sample.speed > 1.2 && sample.motion != .stationary) || hinted
-        inVehicle = sample.motion == .automotive && sample.motionConfidence >= 0.5
+        note(sample.motion, sample.motionConfidence, speed: sample.speed, at: sample.timestamp)
         if let a = anchor, anchorSince != nil {
             let d = Geo.distance(a, sample.point)
             // A vague fix has to land well outside its own error before it counts as having moved.
@@ -95,7 +99,7 @@ struct PowerPolicy: Sendable {
             if d > reach || (moving && d > anchorRadius) {
                 reanchor(at: sample, nearTransit: nearTransit)
                 state = .active
-            } else if !moving || d <= anchorRadius {
+            } else {
                 advance(to: sample.timestamp)
             }
         } else {
@@ -124,7 +128,7 @@ struct PowerPolicy: Sendable {
 
     /// CoreMotion changed its mind. Steady movement wakes a sleeping or idle engine at once.
     mutating func motion(_ hint: MotionHint, confidence: Double, at date: Date) -> PowerState? {
-        inVehicle = hint == .automotive && confidence >= 0.5
+        note(hint, confidence, speed: 0, at: date)
         guard (state == .sleeping || state == .idle), Self.isMovingHint(hint, confidence), confidence >= 0.7 else {
             return nil
         }
@@ -142,12 +146,24 @@ struct PowerPolicy: Sendable {
         return state == previous ? nil : state
     }
 
+    /// Keeps track of riding: in a vehicle right now, and whether a ride was seen that no walking has followed.
+    private mutating func note(_ hint: MotionHint, _ confidence: Double, speed: Double, at date: Date) {
+        inVehicle = hint == .automotive && confidence >= 0.5
+        if inVehicle || speed >= precisionSpeed {
+            lastRide = date
+        } else if (hint == .walking || hint == .running) && confidence >= 0.5 {
+            lastRide = nil
+        }
+    }
+
     private mutating func advance(to now: Date) {
         guard let since = anchorSince else { return }
         let still = now.timeIntervalSince(since)
-        let sleepDelay = nearTransit ? sleepAfterNearTransit : sleepAfter
+        // Probably still on board: wait as long as on a platform, so a hold does not cost the start of the ride.
+        let sleepDelay = nearTransit || lastRide != nil ? sleepAfterNearTransit : sleepAfter
         if still >= sleepDelay && !inVehicle {
             state = .sleeping
+            lastRide = nil
         } else if still >= idleAfter && state != .sleeping {
             state = .idle
         }
