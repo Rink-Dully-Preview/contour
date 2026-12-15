@@ -294,7 +294,9 @@ struct SettingsView: View {
             frequencyMenu
             CardDivider(inset: 52)
             folderRows
-            CardButtonRow(title: "Export now", detail: "Writes everything since the last export into the folder",
+            CardButtonRow(title: "Export now",
+                          detail: model.isDemo ? "Turn off demo data to export your own timeline"
+                                               : "Writes everything since the last export into the folder",
                           symbol: "arrow.down.doc") { exportNow() }
                 .disabled(model.isDemo)
             exportMessages
@@ -375,7 +377,8 @@ struct SettingsView: View {
     private var timeline: some View {
         CardSection(title: "Timeline") {
             CardButtonRow(title: "Rebuild \(dayLabel)",
-                          detail: "Works out the day's visits and trips again from the recorded points. Your edits are kept.",
+                          detail: model.isDemo ? "Turn off demo data to rebuild your own days"
+                                               : "Works out the day's visits and trips again from the recorded points. Your edits are kept.",
                           symbol: "arrow.clockwise") { confirmRebuild = true }
                 .disabled(model.isDemo || model.importer.isRunning)
                 .confirmationDialog("Rebuild \(dayLabel)?", isPresented: $confirmRebuild, titleVisibility: .visible) {
