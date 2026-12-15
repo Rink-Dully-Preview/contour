@@ -42,10 +42,12 @@ enum ModeDecoder {
         let isSilent: Bool
     }
 
-    /// The fixed order every ranking falls back to, so equal evidence gives the same result on every run.
     private static let modes: [TransportMode] = [
         .walking, .running, .cycling, .driving, .bus, .train, .subway, .airplane, .unknown,
     ]
+    /// What equal evidence falls back to, so a tie gives the same result on every run: the everyday modes in
+    /// the order the one-tap strip offers them (`TransportMode.quickPicks`).
+    private static let everyday: [TransportMode] = [.walking, .train, .cycling, .bus, .driving, .subway, .running]
     /// A silence carries no evidence, so its alternatives are offered in the order people ride through one.
     private static let silentRanking: [TransportMode] = [.subway, .train, .bus, .driving, .cycling, .running, .walking]
 
@@ -121,11 +123,12 @@ enum ModeDecoder {
     }
 
     /// Modes by summed evidence, best first, without `.unknown`. Equal evidence (normal for sparse legs, where
-    /// most modes sit on the floor) keeps the fixed order of `modes`, never a dictionary's.
+    /// most modes sit on the floor) falls back to `everyday`, never to a dictionary's order.
     static func ranked(_ support: [Double]) -> [TransportMode] {
         let indices = modes.indices.filter { modes[$0] != .unknown }
+        let rank = indices.map { everyday.firstIndex(of: modes[$0]) ?? everyday.count }
         let sorted = indices.sorted { a, b in
-            support[a] != support[b] ? support[a] > support[b] : a < b
+            support[a] != support[b] ? support[a] > support[b] : rank[a] < rank[b]
         }
         return sorted.map { modes[$0] }
     }

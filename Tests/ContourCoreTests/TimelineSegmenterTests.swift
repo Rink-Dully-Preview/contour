@@ -12,6 +12,12 @@ final class TimelineSegmenterTests: XCTestCase {
          TraceReplay.simulateRecorder(samples, context: context))
     }
 
+    /// The fixes as generated and as the phone stores them (through the Kalman filter, which rewrites speeds
+    /// and positions): every scenario must hold for both.
+    private func stored(_ raw: [GeoSample]) -> [(label: String, samples: [GeoSample])] {
+        [("raw", raw), ("filtered", SegmenterTests.filtered(raw))]
+    }
+
     private func assertOneVisit(_ drafts: [SegmentDraft], _ samples: [GeoSample], _ label: String,
                                 file: StaticString = #filePath, line: UInt = #line) {
         let text = TraceReplay.describe(drafts)
@@ -25,44 +31,51 @@ final class TimelineSegmenterTests: XCTestCase {
 
     func testIndoorDriftWithin75mGivesOneVisitAndNoGhostTrips() {
         for seed: UInt64 in [3, 17, 29, 41, 77] {
-            let samples = S.indoor(at: S.building, from: S.t0, hours: 9, seed: seed, excursions: false)
-            XCTAssertGreaterThan(samples.count, 60)
-            let r = both(samples)
-            assertOneVisit(r.single, samples, "single pass, seed \(seed)")
-            assertOneVisit(r.recorder, samples, "recorder, seed \(seed)")
+            let raw = S.indoor(at: S.building, from: S.t0, hours: 9, seed: seed, excursions: false)
+            XCTAssertGreaterThan(raw.count, 60)
+            for (label, samples) in stored(raw) {
+                let r = both(samples)
+                assertOneVisit(r.single, samples, "single pass, seed \(seed), \(label)")
+                assertOneVisit(r.recorder, samples, "recorder, seed \(seed), \(label)")
+            }
         }
     }
 
     func testMultipathExcursionsDoNotSplitTheStay() {
         for seed: UInt64 in [5, 8, 13, 21] {
-            let samples = S.indoor(at: S.building, from: S.t0, hours: 10, seed: seed, excursions: true)
-            let r = both(samples)
-            assertOneVisit(r.single, samples, "single pass, seed \(seed)")
-            assertOneVisit(r.recorder, samples, "recorder, seed \(seed)")
+            let raw = S.indoor(at: S.building, from: S.t0, hours: 10, seed: seed, excursions: true)
+            for (label, samples) in stored(raw) {
+                let r = both(samples)
+                assertOneVisit(r.single, samples, "single pass, seed \(seed), \(label)")
+                assertOneVisit(r.recorder, samples, "recorder, seed \(seed), \(label)")
+            }
         }
     }
 
     func testAlternatingDriftForSixHours() {
-        let samples = S.alternating(at: S.building, from: S.t0, hours: 6)
-        let r = both(samples)
-        assertOneVisit(r.single, samples, "single pass")
-        assertOneVisit(r.recorder, samples, "recorder")
+        for (label, samples) in stored(S.alternating(at: S.building, from: S.t0, hours: 6)) {
+            let r = both(samples)
+            assertOneVisit(r.single, samples, "single pass, \(label)")
+            assertOneVisit(r.recorder, samples, "recorder, \(label)")
+        }
     }
 
     func testRealErrandStillShowsAsTripAndSecondVisit() {
         let out = Geo.destination(from: S.park, distance: 130, bearing: 60)
-        var samples = S.still(at: S.park, from: S.t0, minutes: 40, seed: 1)
-        let leave = samples.last!.timestamp.addingTimeInterval(5)
+        var raw = S.still(at: S.park, from: S.t0, minutes: 40, seed: 1)
+        let leave = raw.last!.timestamp.addingTimeInterval(5)
         let there = S.walk([S.park, out], from: leave, seed: 2)
         let back = S.walk([out, S.park], from: there.last!.timestamp.addingTimeInterval(2), seed: 3)
-        samples += there + back
-        samples += S.still(at: S.park, from: back.last!.timestamp.addingTimeInterval(10), minutes: 40, seed: 4)
+        raw += there + back
+        raw += S.still(at: S.park, from: back.last!.timestamp.addingTimeInterval(10), minutes: 40, seed: 4)
         XCTAssertLessThan(back.last!.timestamp.timeIntervalSince(leave), 4 * 60)
-        for drafts in [both(samples).single, both(samples).recorder] {
-            let text = TraceReplay.describe(drafts)
-            XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], text)
-            XCTAssertEqual(drafts.first { $0.kind == .trip }?.mode, .walking, text)
-            XCTAssertEqual(S.checkInvariants(drafts, samples), [])
+        for (label, samples) in stored(raw) {
+            for drafts in [both(samples).single, both(samples).recorder] {
+                let text = "\(label)\n\(TraceReplay.describe(drafts))"
+                XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], text)
+                XCTAssertEqual(drafts.first { $0.kind == .trip }?.mode, .walking, text)
+                XCTAssertEqual(S.checkInvariants(drafts, samples), [], text)
+            }
         }
     }
 
@@ -93,20 +106,22 @@ final class TimelineSegmenterTests: XCTestCase {
     func testOvernightSilenceIsAVisitNeverAWalk() {
         // Walk home, three fixes before the phone goes quiet, eleven silent hours, morning at home, walk away.
         let street = Geo.destination(from: S.park, distance: 600, bearing: 200)
-        var samples = S.walk([street, S.park], from: S.t0, seed: 11)
-        let arrived = samples.last!.timestamp
-        samples += S.still(at: S.park, from: arrived.addingTimeInterval(20), minutes: 1.5, every: 30, seed: 12)
+        var raw = S.walk([street, S.park], from: S.t0, seed: 11)
+        let arrived = raw.last!.timestamp
+        raw += S.still(at: S.park, from: arrived.addingTimeInterval(20), minutes: 1.5, every: 30, seed: 12)
         let morning = arrived.addingTimeInterval(11 * 3_600)
-        samples += S.still(at: S.park, from: morning, minutes: 25, every: 30, seed: 13)
-        samples += S.walk([S.park, street], from: samples.last!.timestamp.addingTimeInterval(5), seed: 14)
-        for drafts in [both(samples).single, both(samples).recorder] {
-            let text = TraceReplay.describe(drafts)
-            XCTAssertEqual(drafts.map(\.kind), [.trip, .visit, .trip], text)
-            let night = drafts.first { $0.kind == .visit }!
-            XCTAssertGreaterThan(night.end.timeIntervalSince(night.start), 11 * 3_600, text)
-            XCTAssertTrue(drafts.filter { $0.kind == .trip }.allSatisfy { $0.end.timeIntervalSince($0.start) < 20 * 60 }, text)
-            XCTAssertEqual(TraceReplay.diagnose(drafts), [], text)
-            XCTAssertEqual(S.checkInvariants(drafts, samples), [])
+        raw += S.still(at: S.park, from: morning, minutes: 25, every: 30, seed: 13)
+        raw += S.walk([S.park, street], from: raw.last!.timestamp.addingTimeInterval(5), seed: 14)
+        for (label, samples) in stored(raw) {
+            for drafts in [both(samples).single, both(samples).recorder] {
+                let text = "\(label)\n\(TraceReplay.describe(drafts))"
+                XCTAssertEqual(drafts.map(\.kind), [.trip, .visit, .trip], text)
+                guard let night = drafts.first(where: { $0.kind == .visit }) else { continue }
+                XCTAssertGreaterThan(night.end.timeIntervalSince(night.start), 11 * 3_600, text)
+                XCTAssertTrue(drafts.filter { $0.kind == .trip }.allSatisfy { $0.end.timeIntervalSince($0.start) < 20 * 60 }, text)
+                XCTAssertEqual(TraceReplay.diagnose(drafts), [], text)
+                XCTAssertEqual(S.checkInvariants(drafts, samples), [], text)
+            }
         }
     }
 
@@ -114,41 +129,46 @@ final class TimelineSegmenterTests: XCTestCase {
         // As above, but the phone only wakes once the person is already 500 m down the road.
         let street = Geo.destination(from: S.park, distance: 600, bearing: 200)
         let away = Geo.destination(from: S.park, distance: 1_100, bearing: 20)
-        var samples = S.walk([street, S.park], from: S.t0, seed: 21)
-        let arrived = samples.last!.timestamp
-        samples += S.still(at: S.park, from: arrived.addingTimeInterval(20), minutes: 1, every: 30, seed: 22)
+        var raw = S.walk([street, S.park], from: S.t0, seed: 21)
+        let arrived = raw.last!.timestamp
+        raw += S.still(at: S.park, from: arrived.addingTimeInterval(20), minutes: 1, every: 30, seed: 22)
         let woke = arrived.addingTimeInterval(10 * 3_600)
         let walkAway = S.walk([S.park, away], from: woke, seed: 23)
-        samples += Array(walkAway.drop { Geo.distance($0.point, S.park) < 500 })
-        for drafts in [both(samples).single, both(samples).recorder] {
-            let text = TraceReplay.describe(drafts)
-            XCTAssertEqual(drafts.map(\.kind), [.trip, .visit, .trip], text)
-            XCTAssertEqual(drafts.map(\.mode), [.walking, .unknown, .walking], text)
-            let morningWalk = drafts.last!
-            // The unrecorded start is estimated: minutes, not the night.
-            XCTAssertLessThan(morningWalk.end.timeIntervalSince(morningWalk.start), 25 * 60, text)
-            XCTAssertTrue(morningWalk.hasEstimatedSegments, text)
-            XCTAssertGreaterThan(morningWalk.estimatedDistance, 400, text)
-            XCTAssertEqual(TraceReplay.diagnose(drafts), [], text)
+        raw += Array(walkAway.drop { Geo.distance($0.point, S.park) < 500 })
+        for (label, samples) in stored(raw) {
+            for drafts in [both(samples).single, both(samples).recorder] {
+                let text = "\(label)\n\(TraceReplay.describe(drafts))"
+                XCTAssertEqual(drafts.map(\.kind), [.trip, .visit, .trip], text)
+                XCTAssertEqual(drafts.map(\.mode), [.walking, .unknown, .walking], text)
+                guard let morningWalk = drafts.last else { continue }
+                // The unrecorded start is estimated: minutes, not the night.
+                XCTAssertLessThan(morningWalk.end.timeIntervalSince(morningWalk.start), 25 * 60, text)
+                XCTAssertTrue(morningWalk.hasEstimatedSegments, text)
+                XCTAssertGreaterThan(morningWalk.estimatedDistance, 400, text)
+                XCTAssertEqual(TraceReplay.diagnose(drafts), [], text)
+            }
         }
     }
 
     func testFourHourSilenceBetweenPlacesIsAStayNotAWalk() {
         // Issue #2: two visits 6 km apart, four silent hours between them, no motion evidence.
         let far = Geo.destination(from: S.park, distance: 6_000, bearing: 100)
-        var samples = S.still(at: S.park, from: S.t0, minutes: 30, every: 20, seed: 31)
-        samples += S.still(at: far, from: samples.last!.timestamp.addingTimeInterval(4 * 3_600), minutes: 30,
-                           every: 20, seed: 32)
-        for drafts in [both(samples).single, both(samples).recorder] {
-            let text = TraceReplay.describe(drafts)
-            XCTAssertEqual(S.distance(in: .walking, drafts), 0, text)
-            XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], text)
-            let first = drafts[0], connector = drafts[1]
-            XCTAssertGreaterThan(first.end.timeIntervalSince(first.start), 4 * 3_600 - 20 * 60, text)
-            XCTAssertEqual(connector.mode, .unknown, text)
-            XCTAssertTrue(connector.hasEstimatedSegments, text)
-            XCTAssertEqual(connector.estimatedDistance, connector.stats.distance, accuracy: 1, text)
-            XCTAssertEqual(S.checkInvariants(drafts, samples), [])
+        var raw = S.still(at: S.park, from: S.t0, minutes: 30, every: 20, seed: 31)
+        raw += S.still(at: far, from: raw.last!.timestamp.addingTimeInterval(4 * 3_600), minutes: 30,
+                       every: 20, seed: 32)
+        for (label, samples) in stored(raw) {
+            for drafts in [both(samples).single, both(samples).recorder] {
+                let text = "\(label)\n\(TraceReplay.describe(drafts))"
+                XCTAssertEqual(S.distance(in: .walking, drafts), 0, text)
+                XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], text)
+                guard drafts.count == 3 else { continue }
+                let first = drafts[0], connector = drafts[1]
+                XCTAssertGreaterThan(first.end.timeIntervalSince(first.start), 4 * 3_600 - 20 * 60, text)
+                XCTAssertEqual(connector.mode, .unknown, text)
+                XCTAssertTrue(connector.hasEstimatedSegments, text)
+                XCTAssertEqual(connector.estimatedDistance, connector.stats.distance, accuracy: 1, text)
+                XCTAssertEqual(S.checkInvariants(drafts, samples), [], text)
+            }
         }
     }
 
@@ -160,15 +180,18 @@ final class TimelineSegmenterTests: XCTestCase {
                                stations: [TransitStation(name: "West", localName: nil, point: a),
                                           TransitStation(name: "East", localName: nil, point: b)])
         let context = ClassifierContext(transit: TransitNetwork(lines: [line]))
-        var samples = S.still(at: a, from: S.t0, minutes: 12, every: 2, seed: 41)
-        samples += S.still(at: b, from: samples.last!.timestamp.addingTimeInterval(25 * 60), minutes: 12, every: 2,
-                           seed: 42)
-        for drafts in [both(samples, context: context).single, both(samples, context: context).recorder] {
-            let text = TraceReplay.describe(drafts)
-            XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], text)
-            XCTAssertEqual(drafts[1].mode, .train, text)
-            XCTAssertTrue(drafts[1].hasEstimatedSegments, text)
-            XCTAssertEqual(drafts[1].stats.distance, 8_000, accuracy: 200, text)
+        var raw = S.still(at: a, from: S.t0, minutes: 12, every: 2, seed: 41)
+        raw += S.still(at: b, from: raw.last!.timestamp.addingTimeInterval(25 * 60), minutes: 12, every: 2,
+                       seed: 42)
+        for (label, samples) in stored(raw) {
+            for drafts in [both(samples, context: context).single, both(samples, context: context).recorder] {
+                let text = "\(label)\n\(TraceReplay.describe(drafts))"
+                XCTAssertEqual(drafts.map(\.kind), [.visit, .trip, .visit], text)
+                guard drafts.count == 3 else { continue }
+                XCTAssertEqual(drafts[1].mode, .train, text)
+                XCTAssertTrue(drafts[1].hasEstimatedSegments, text)
+                XCTAssertEqual(drafts[1].stats.distance, 8_000, accuracy: 200, text)
+            }
         }
     }
 
@@ -187,9 +210,24 @@ final class TimelineSegmenterTests: XCTestCase {
         let single = TimelineSegmenter.segment(samples, context: DemoScenario.context)
         // Every 3 minutes instead of 45 s keeps this under a few seconds; closing works the same way.
         let recorder = TraceReplay.simulateRecorder(samples, context: DemoScenario.context, every: 180)
-        XCTAssertEqual(recorder.filter { $0.kind == .visit }.count, single.filter { $0.kind == .visit }.count,
-                       "single\n\(TraceReplay.describe(single))\nrecorder\n\(TraceReplay.describe(recorder))")
+        let text = "single\n\(TraceReplay.describe(single))\nrecorder\n\(TraceReplay.describe(recorder))"
+        // The same rows in the same order: a visit count alone hid a lost subway leg and a ghost trip.
+        XCTAssertEqual(recorder.map(\.kind), single.map(\.kind), text)
+        XCTAssertEqual(recorder.map(\.mode), single.map(\.mode), text)
+        XCTAssertEqual(recorder.map(\.mode).filter { $0 != .unknown },
+                       [.running, .walking, .train, .walking, .walking, .walking, .bus, .cycling, .driving, .walking,
+                        .subway], text)
+        // Nothing a person would call wrong, in either.
+        XCTAssertEqual(TraceReplay.diagnose(single), [], text)
+        XCTAssertEqual(TraceReplay.diagnose(recorder), [], text)
         XCTAssertEqual(S.checkInvariants(recorder, samples), [])
+        // And the same numbers, give or take the fix at each seam (the recorder never stores two fixes with
+        // one timestamp, so a stay can start one fix later).
+        for (a, b) in zip(single, recorder) {
+            XCTAssertEqual(a.start.timeIntervalSince(b.start), 0, accuracy: 150, text)
+            XCTAssertEqual(a.stats.distance, b.stats.distance, accuracy: 0.03 * a.stats.distance + 60, text)
+            XCTAssertEqual(a.hasEstimatedSegments, b.hasEstimatedSegments, text)
+        }
     }
 
     // MARK: Bad input

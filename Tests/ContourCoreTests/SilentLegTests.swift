@@ -154,11 +154,12 @@ final class SilentLegTests: XCTestCase {
 
     func testEqualEvidenceKeepsAFixedOrder() {
         let tied = [Double](repeating: -3.2, count: 9)
+        // A tie falls back to the everyday order of the one-tap strip, the same in every process.
         XCTAssertEqual(ModeDecoder.ranked(tied),
-                       [.walking, .running, .cycling, .driving, .bus, .train, .subway, .airplane])
+                       [.walking, .train, .cycling, .bus, .driving, .subway, .running, .airplane])
         var cycling = tied
         cycling[2] = -1
-        XCTAssertEqual(ModeDecoder.ranked(cycling).prefix(3), [.cycling, .walking, .running])
+        XCTAssertEqual(ModeDecoder.ranked(cycling).prefix(3), [.cycling, .walking, .train])
     }
 
     func testSparseLegsDecodeTheSameEveryTime() {
