@@ -225,15 +225,49 @@ enum ModeDecoder {
         return legs.reversed()
     }
 
-    /// Riding along a bundled rail line at vehicle speed supports the train over the car, bus and bicycle
-    /// (roads beside the tracks are why this is a boost, not a verdict).
-    static func applyCorridor(_ e: inout [TransportMode: Double], share: Double, speed: Double) {
-        guard share > 0.5, speed >= 4 else { return }
-        let w = (share - 0.5) * 2
+    /// Riding along a bundled rail line at vehicle speed supports the train over the car, bus and bicycle, in
+    /// proportion to how much the ride behaves like a train (`railBehaviour`): roads run beside the tracks, so
+    /// being near one is never enough on its own.
+    static func applyCorridor(_ e: inout [TransportMode: Double], share: Double, speed: Double, behaviour: Double = 1) {
+        guard share > 0.5, speed >= 4, behaviour > 0 else { return }
+        let w = (share - 0.5) * 2 * behaviour
         e[.train, default: 0] = e[.train, default: 0] * (1 + 1.6 * w) + 0.35 * w
         e[.driving, default: 0] *= 1 - 0.45 * w
         e[.bus, default: 0] *= 1 - 0.45 * w
         e[.cycling, default: 0] *= 1 - 0.6 * w
+    }
+
+    /// How much a stretch behaves like a train, 0 to 1, from where it stood still: a train stops at stations,
+    /// a car or a bus beside the track stops at lights and bus stops. With no stop in the stretch only a pace
+    /// above street traffic counts (an express between stations). `isStation` says whether a point is at one.
+    static func railBehaviour(_ route: SegmentFeatures, isStation: (GeoPoint) -> Bool) -> Double {
+        guard !route.stopPoints.isEmpty else { return Stats.clamp((route.p85Speed - 15) / 5, 0, 1) }
+        let atStations = route.stopPoints.filter(isStation).count
+        let share = Double(atStations) / Double(route.stopPoints.count)
+        // Squared: one light in front of a station must not make a drive half a train.
+        return share * share
+    }
+
+    /// Remembered corrections for a frame (`bonus` per mode, at most `RouteMemory.maximumPrior`, fading with age).
+    ///
+    /// A road is shared by every mode, so a remembered road mode only multiplies its own evidence: it tips a
+    /// close call (a bus that looked like a car) and cannot turn a bicycle or a car into a bus. A track is not
+    /// shared: a remembered train leg is lifted past the car and the bus (never past a bicycle or a runner,
+    /// whose own evidence stays ahead), because noisy fixes make a train look like a car far more often than a
+    /// car runs along a remembered track. Where stations are known the lift shrinks with `railBehaviour`, so
+    /// a drive that stops at lights beside the track stays a drive. Between two remembered modes the evidence
+    /// still decides.
+    static func applyRoutePrior(_ score: inout [TransportMode: Double], _ priors: [TransportMode: Double],
+                                railBehaviour: Double = 1) {
+        let original = score
+        let roadVehicles: [TransportMode] = [.driving, .bus]
+        let rival = roadVehicles.filter { priors[$0] == nil }.map { original[$0, default: 0] }.max() ?? 0
+        for (mode, bonus) in priors {
+            let own = original[mode, default: 0]
+            var lifted = own * (1 + bonus)
+            if mode == .train { lifted = max(lifted, rival * (0.6 + 0.9 * bonus) * railBehaviour) }
+            score[mode] = lifted
+        }
     }
 
     private static func minimumDuration(of mode: TransportMode) -> TimeInterval {
@@ -275,6 +309,7 @@ enum ModeDecoder {
             }
         }
         let prior = context.routePrior
+        let stationsKnown = context.stationDistance != nil || context.transit != nil
         // Whether each fix runs along a rail track, worked out once per fix: route windows overlap heavily.
         var nearRail = [Int8](repeating: -1, count: samples.count)
         func railShare(_ low: Int, _ high: Int, _ network: TransitNetwork) -> Double {
@@ -306,6 +341,8 @@ enum ModeDecoder {
 
             var score: [TransportMode: Double]
             var confidenceLimit = sparse ? 0.35 : 1.0
+            var localSpeed = 0.0
+            var behaviour: Double?
             if gap {
                 let mode = ActivityClassifier.silentMode(distance: Geo.distance(samples[start], samples[end]),
                                                          duration: duration, start: samples[start].point,
@@ -321,6 +358,7 @@ enum ModeDecoder {
                 }
             } else {
                 let local = track.features(start...end)
+                localSpeed = local.p85Speed
                 let route = track.features(routeLow...routeHigh)
                 let rail = ActivityClassifier.railSupport(route, start: samples[routeLow].point,
                                                           end: samples[routeHigh].point, context: cachedContext)
@@ -337,28 +375,27 @@ enum ModeDecoder {
                     evidence[.subway, default: 0] += (1 - local.share(.walking)) * platform
                     if rail <= 0.35 { confidenceLimit = 0.35 }
                 }
+                // Unknown without station data: then nothing can be said about where the ride stopped.
+                if stationsKnown {
+                    behaviour = railBehaviour(route) { cachedContext.nearStation($0, within: 200) }
+                }
                 if let transit = context.transit, !transit.isEmpty {
                     let share = railShare(routeLow, routeHigh, transit)
-                    applyCorridor(&evidence, share: share, speed: local.p85Speed)
+                    applyCorridor(&evidence, share: share, speed: local.p85Speed, behaviour: behaviour ?? 1)
                 }
                 score = evidence
             }
             // A remembered correction for this stretch of road or rail (either direction).
-            if let prior {
-                let mid = samples[(start + end) / 2].point
-                let speed = gap ? Geo.distance(samples[start], samples[end]) / max(1, duration)
-                    : track.features(start...end).p85Speed
-                let priors = prior(mid, speed)
-                let original = score
-                for (mode, raw) in priors {
-                    // Strong but bounded: a fresh correction lifts its mode just past the best rival that was not
-                    // remembered too (so between two remembered modes the evidence still decides), and the lift
-                    // fades with age until the evidence wins again.
-                    let bonus = gap ? raw * 0.5 : raw
-                    let own = original[mode, default: 0]
-                    let rival = original.filter { priors[$0.key] == nil && $0.key != .unknown }.values.max() ?? 0
-                    score[mode] = max(own * (1 + bonus), rival * (0.6 + 0.6 * bonus)) + 0.05 * bonus
+            if gap, let remembered = context.silentRoutePrior {
+                let speed = Geo.distance(samples[start], samples[end]) / max(1, duration)
+                // The same silent hop as a leg the person named: nearly as good as two stations.
+                for (mode, bonus) in remembered(samples[start].point, samples[end].point, speed) {
+                    score[mode] = max(score[mode, default: 0], 3 * bonus)
+                    confidenceLimit = min(confidenceLimit, 0.5)
                 }
+            } else if !gap, let prior {
+                let priors = prior(samples[(start + end) / 2].point, localSpeed)
+                applyRoutePrior(&score, priors, railBehaviour: behaviour ?? 1)
             }
             frames.append(Frame(start: start, end: end, duration: duration, scores: score,
                                 confidenceLimit: confidenceLimit, isGap: gap))

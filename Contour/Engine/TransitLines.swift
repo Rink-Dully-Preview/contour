@@ -235,6 +235,16 @@ final class TransitNetwork: @unchecked Sendable {
         lines[line].stations.map { ($0, Geo.distance($0.point, p)) }.filter { $0.1 <= within }.min { $0.1 < $1.1 }?.0
     }
 
+    /// Whether a ride behaved like a train of this line: at least half of the places it stood still at are the
+    /// line's stations, or, when it never stood still, it ran from one of them to another. A car on the road
+    /// beside the track stops at lights and starts wherever it was parked.
+    func serves(lineID: Int, stops: [GeoPoint], from start: GeoPoint, to end: GeoPoint, within: Double = 200) -> Bool {
+        guard let line = lines.firstIndex(where: { $0.id == lineID }) else { return false }
+        func atStation(_ p: GeoPoint) -> Bool { station(on: line, near: p, within: within) != nil }
+        guard !stops.isEmpty else { return atStation(start) && atStation(end) }
+        return 2 * stops.filter(atStation).count >= stops.count
+    }
+
     /// The rail line that passes within `within` metres of both points (nearest first), for silent legs.
     func line(connecting a: GeoPoint, _ b: GeoPoint, within: Double) -> TransitLine? {
         let na = linesNear(a, within: within, rail: true), nb = linesNear(b, within: within, rail: true)

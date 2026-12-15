@@ -109,7 +109,10 @@ enum TimelineSegmenter {
 
     /// The line each transit trip rode (issue #9), from the bundled network: shown only above a confidence
     /// threshold, so a wrong name is never shown. A confident match also settles train against subway.
-    static func nameLines(_ drafts: [SegmentDraft], context: ClassifierContext, threshold: Double = 0.6) -> [SegmentDraft] {
+    /// Geometry alone never names a recorded ride: the mode must be confident, or the ride must have stopped at
+    /// that line's stations, because a road beside the track fits the track just as well.
+    static func nameLines(_ drafts: [SegmentDraft], context: ClassifierContext, threshold: Double = 0.6,
+                          nameConfidence: Double = 0.45) -> [SegmentDraft] {
         guard let network = context.transit, !network.isEmpty else { return drafts }
         return drafts.map { d in
             guard d.kind == .trip, d.mode.isTransit else { return d }
@@ -120,6 +123,11 @@ enum TimelineSegmenter {
                 ? d.leadIn.flatMap { a in d.leadOut.flatMap { b in network.match(silentFrom: a, to: b) } }
                 : network.match(points: points, mode: d.mode, stops: TransitNetwork.stops(in: d.samples))
             guard let match = found, match.confidence >= threshold else { return d }
+            if let first = d.samples.first, let last = d.samples.last, d.confidence < nameConfidence {
+                let stops = TransitNetwork.stops(in: d.samples)
+                guard network.serves(lineID: match.lineID, stops: stops, from: first.point, to: last.point)
+                else { return d }
+            }
             var named = d
             named.routeName = match.name
             named.routeConfidence = match.confidence

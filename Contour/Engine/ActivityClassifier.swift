@@ -81,6 +81,8 @@ struct ClassifierContext {
     var isMountainDay = false
     /// Learned routes (`RouteMemory.prior`): extra support per mode for a frame at a point moving at a speed.
     var routePrior: ((GeoPoint, Double) -> [TransportMode: Double])?
+    /// Learned routes for a silence between two points covered at a speed (`RouteMemory.prior(silentFrom:)`).
+    var silentRoutePrior: ((GeoPoint, GeoPoint, Double) -> [TransportMode: Double])?
     /// Bundled rail and subway lines with their stations, for corridor evidence and line names.
     var transit: TransitNetwork?
 
@@ -97,6 +99,7 @@ struct ClassifierContext {
         guard !memory.isEmpty else { return self }
         var c = self
         c.routePrior = { point, speed in memory.prior(at: point, speed: speed, now: now) }
+        c.silentRoutePrior = { a, b, speed in memory.prior(silentFrom: a, to: b, speed: speed, now: now) }
         return c
     }
 

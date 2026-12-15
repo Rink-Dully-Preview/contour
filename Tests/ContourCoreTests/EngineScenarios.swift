@@ -71,4 +71,23 @@ enum EngineScenarios {
     static func modes(_ drafts: [SegmentDraft]) -> [TransportMode] {
         drafts.filter { $0.kind == .trip }.map(\.mode)
     }
+
+    /// A 3 km street that runs `offset` metres beside a line of the bundled network, from 40 % along its
+    /// longest track. Nil when the bundled table does not hold the line.
+    static func street(beside name: String, offset: Double, network: TransitNetwork = .bundled) -> [GeoPoint]? {
+        guard let line = network.lines.first(where: { $0.name == name }),
+              let path = line.paths.max(by: { $0.count < $1.count }) else { return nil }
+        let cum = Geo.cumulativeDistances(path)
+        guard let total = cum.last, total > 4_000 else { return nil }
+        var track: [GeoPoint] = []
+        var d = total * 0.4
+        while d <= min(total, total * 0.4 + 3_000) {
+            if let p = Geo.point(along: path, cumulative: cum, at: d / total) { track.append(p) }
+            d += 50
+        }
+        return track.indices.map { i in
+            let bearing = Geo.bearing(track[max(0, i - 1)], track[min(track.count - 1, i + 1)])
+            return Geo.destination(from: track[i], distance: offset, bearing: bearing + 90)
+        }
+    }
 }
