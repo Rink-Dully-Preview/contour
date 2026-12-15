@@ -220,7 +220,9 @@ final class TransitLineTests: XCTestCase {
     }
 
     /// The rail index must stay cheap: the live recorder re-segments its tail every 45 s with it. A demo day with
-    /// the bundled network may take at most three times as long as without (it took nine before fixes were cached).
+    /// the bundled network may cost at most three times as much as without (it cost nine times before fixes were
+    /// cached, and about 1.2 times since). Measured in CPU time, the best of five runs each, so a busy runner
+    /// stretches neither side of the ratio.
     func testBundledNetworkKeepsSegmentingCheap() throws {
         let network = TransitNetwork.bundled
         try XCTSkipIf(network.isEmpty, "TransitData not generated")
@@ -228,14 +230,12 @@ final class TransitLineTests: XCTestCase {
         calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
         let samples = DemoScenario.cityDay(on: calendar.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)),
                                            calendar: calendar)
-        func seconds(_ context: ClassifierContext) -> Double {
-            let start = Date()
-            _ = TimelineSegmenter.segment(samples, context: context)
-            return Date().timeIntervalSince(start)
+        let plain = TestSupport.cost { _ = TimelineSegmenter.segment(samples, context: ClassifierContext()) }
+        let bundled = TestSupport.cost {
+            _ = TimelineSegmenter.segment(samples, context: ClassifierContext(transit: network))
         }
-        _ = seconds(ClassifierContext())  // warm up
-        let plain = seconds(ClassifierContext()), bundled = seconds(ClassifierContext(transit: network))
-        XCTAssertLessThan(bundled, 3 * plain + 0.2, "plain \(plain) s, bundled \(bundled) s")
+        XCTAssertGreaterThan(plain, 0)
+        XCTAssertLessThan(bundled, 3 * plain, "plain \(plain) s, bundled \(bundled) s of CPU")
     }
 
     func testBundledNetworkLoads() {

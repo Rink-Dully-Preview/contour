@@ -97,4 +97,53 @@ final class PowerPolicyTests: XCTestCase {
         for i in 0..<40 { _ = policy.observe(fix(home, 720 + Double(i) * 15)) }
         XCTAssertEqual(policy.state, .sleeping)
     }
+
+    // MARK: Audit A11 (EP-12)
+
+    /// A minute on a train at 20 m/s, ending at `home`.
+    private func ride(_ policy: inout PowerPolicy) {
+        for i in 0...60 {
+            let p = Geo.destination(from: home, distance: Double(60 - i) * 20, bearing: 270)
+            _ = policy.observe(fix(p, Double(i), accuracy: 6, speed: 20, motion: .automotive, confidence: 0.8))
+        }
+        XCTAssertEqual(policy.state, .precision)
+    }
+
+    func testAHeldTrainReportedAsStationaryDoesNotSleepForTheStationDelay() {
+        var policy = PowerPolicy()
+        ride(&policy)
+        // The train is held: no speed, and CoreMotion says "stationary" (it slept 359 s into the hold before).
+        var states: [PowerState] = []
+        for i in 1...84 {
+            if let s = policy.observe(fix(home, 60 + Double(i) * 10, speed: 0, motion: .stationary)) { states.append(s) }
+        }
+        XCTAssertEqual(states, [.active, .idle], "14 minutes into the hold")
+        // The clock alone does not put it to sleep either.
+        XCTAssertNil(policy.tick(now: t0.addingTimeInterval(60 + 890)))
+        // After the delay that also applies on a platform it may sleep, and it wakes as usual.
+        XCTAssertEqual(policy.tick(now: t0.addingTimeInterval(60 + 905)), .sleeping)
+        XCTAssertEqual(policy.motion(.automotive, confidence: 0.9, at: t0.addingTimeInterval(1_000)), .active)
+    }
+
+    func testWalkingOffTheVehicleRestoresTheNormalDelay() {
+        var policy = PowerPolicy()
+        ride(&policy)
+        // Got off and walked 30 m into the house, then sat down.
+        let door = Geo.destination(from: home, distance: 30, bearing: 90)
+        _ = policy.observe(fix(door, 90, speed: 1.3, motion: .walking, confidence: 0.8))
+        for i in 1...40 { _ = policy.observe(fix(door, 90 + Double(i) * 10)) }
+        XCTAssertEqual(policy.state, .sleeping, "six minutes after sitting down")
+    }
+
+    func testARideSeenOnlyByCoreMotionCountsToo() {
+        var policy = PowerPolicy()
+        _ = policy.observe(fix(home, 0))
+        // A bus in traffic: slow fixes, but CoreMotion reported automotive a moment ago.
+        _ = policy.motion(.automotive, confidence: 0.8, at: t0.addingTimeInterval(5))
+        _ = policy.motion(.stationary, confidence: 0.9, at: t0.addingTimeInterval(20))
+        for i in 1...60 { _ = policy.observe(fix(home, 20 + Double(i) * 10)) }
+        XCTAssertEqual(policy.state, .idle, "ten minutes still after a ride")
+        for i in 61...100 { _ = policy.observe(fix(home, 20 + Double(i) * 10)) }
+        XCTAssertEqual(policy.state, .sleeping)
+    }
 }

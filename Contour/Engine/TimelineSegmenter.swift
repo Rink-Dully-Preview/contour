@@ -18,7 +18,8 @@ struct SegmentDraft: Equatable, Sendable {
     var stats = ItemStats()
     /// The previous item's last position, so a trip's line and distance start where the last item ended.
     var leadIn: GeoPoint?
-    /// Where a silent leg (no fixes, e.g. under ground) came back up. Only set when `samples` is empty.
+    /// Where the line ends when that is not its last fix: where a silence at the end of the leg came back up
+    /// (a leg without fixes is all silence), or the place an unrecorded arrival ended at.
     var leadOut: GeoPoint?
     /// "Chairlift" or "Gondola" for lift legs.
     var detail: String?
@@ -72,6 +73,14 @@ struct SegmenterConfig: Sendable {
     var maximumAccuracy = 250.0
     /// Fixes at or below this speed (m/s) count as standing still when trimming a stay.
     var slowSpeed = 0.8
+    /// ...unless CoreMotion is confident the person is walking or riding and the fix moves faster than this
+    /// (above Doppler noise): a stroll at 0.4 m/s is movement, not eight short visits.
+    var hintedSpeed = 0.3
+    /// After a stretch turned out not to be a stay, the next attempt starts at least this much later.
+    var retryInterval: TimeInterval = 15
+    /// A stay does not travel: when its first, middle and last thirds lie in a row with the outer two further
+    /// apart than this (metres), it is slow steady movement that the stay's centre followed.
+    var travelDistance = 60.0
 }
 
 /// Turns a day of fixes into stationary visits and moving trips, and splits trips by transport mode.
@@ -80,8 +89,9 @@ enum TimelineSegmenter {
 
     static func segment(_ input: [GeoSample], config: SegmenterConfig = SegmenterConfig(),
                         context: ClassifierContext = ClassifierContext()) -> [SegmentDraft] {
+        // Fixes without a real place (a NaN from a broken import) are left out like hopelessly vague ones.
         let samples = input
-            .filter { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= config.maximumAccuracy }
+            .filter { $0.hasValidPosition && $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= config.maximumAccuracy }
             .sorted { $0.timestamp < $1.timestamp }
         guard !samples.isEmpty else { return [] }
 
@@ -109,7 +119,10 @@ enum TimelineSegmenter {
 
     /// The line each transit trip rode (issue #9), from the bundled network: shown only above a confidence
     /// threshold, so a wrong name is never shown. A confident match also settles train against subway.
-    static func nameLines(_ drafts: [SegmentDraft], context: ClassifierContext, threshold: Double = 0.6) -> [SegmentDraft] {
+    /// Geometry alone never names a recorded ride: the mode must be confident, or the ride must have stopped at
+    /// that line's stations, because a road beside the track fits the track just as well.
+    static func nameLines(_ drafts: [SegmentDraft], context: ClassifierContext, threshold: Double = 0.6,
+                          nameConfidence: Double = 0.45) -> [SegmentDraft] {
         guard let network = context.transit, !network.isEmpty else { return drafts }
         return drafts.map { d in
             guard d.kind == .trip, d.mode.isTransit else { return d }
@@ -120,6 +133,11 @@ enum TimelineSegmenter {
                 ? d.leadIn.flatMap { a in d.leadOut.flatMap { b in network.match(silentFrom: a, to: b) } }
                 : network.match(points: points, mode: d.mode, stops: TransitNetwork.stops(in: d.samples))
             guard let match = found, match.confidence >= threshold else { return d }
+            if let first = d.samples.first, let last = d.samples.last, d.confidence < nameConfidence {
+                let stops = TransitNetwork.stops(in: d.samples)
+                guard network.serves(lineID: match.lineID, stops: stops, from: first.point, to: last.point)
+                else { return d }
+            }
             var named = d
             named.routeName = match.name
             named.routeConfidence = match.confidence
@@ -193,7 +211,11 @@ enum TimelineSegmenter {
                 stays.append(stay)
                 i = stay.end + 1
             } else {
+                // A stay starts at a still fix, so the next candidate is the next one of those, a moment later:
+                // trying every fix of a long stretch that is no stay costs the square of its length.
+                let after = s[i].timestamp.addingTimeInterval(c.retryInterval)
                 i += 1
+                while i < n, !isStill(s[i], c) || s[i].timestamp < after { i += 1 }
             }
         }
         return stays
@@ -221,20 +243,66 @@ enum TimelineSegmenter {
         return out.sorted { $0.start < $1.start }
     }
 
-    /// The walk in and the walk out belong to the trips: a stay runs from its first to its last slow fix,
-    /// and it must hold enough standing-still time to be a visit at all.
+    /// Whether a fix shows the person standing still: slow, and CoreMotion does not say otherwise.
+    static func isStill(_ s: GeoSample, _ c: SegmenterConfig) -> Bool {
+        guard s.speed <= c.slowSpeed else { return false }
+        let hinted = [.walking, .running, .cycling, .automotive].contains(s.motion) && s.motionConfidence >= 0.5
+        return !(hinted && s.speed > c.hintedSpeed)
+    }
+
+    /// The walk in and the walk out belong to the trips: a stay runs from its first to its last still fix,
+    /// it must hold enough standing-still time to be a visit at all, and it must not have travelled.
     static func trimmedStay(_ s: [GeoSample], _ a: Int, _ b: Int, _ c: SegmenterConfig) -> StayRange? {
         var f = a, l = b
-        while f < l && s[f].speed > c.slowSpeed { f += 1 }
-        while l > f && s[l].speed > c.slowSpeed { l -= 1 }
+        while f < l && !settles(s, f, toward: 1, within: a...b, c) { f += 1 }
+        while l > f && !settles(s, l, toward: -1, within: a...b, c) { l -= 1 }
         guard l > f else { return nil }
         var slow = 0.0
-        for k in f..<l where s[k].speed <= c.slowSpeed {
+        for k in f..<l where isStill(s[k], c) {
             slow += s[k + 1].timestamp.timeIntervalSince(s[k].timestamp)
         }
         let span = s[l].timestamp.timeIntervalSince(s[f].timestamp)
         guard span >= c.minimumVisitDuration, slow >= c.minimumVisitDuration * 0.75 else { return nil }
-        return StayRange(start: f, end: l)
+        return travels(s, f, l, c) ? nil : StayRange(start: f, end: l)
+    }
+
+    /// Whether the stay can begin (`toward` 1) or end (-1) at fix `k`: it is still, and so are most of the fixes
+    /// in the half minute on the stay's side of it. One slow reading in the middle of a walk does not hold the
+    /// stay's edge out there.
+    static func settles(_ s: [GeoSample], _ k: Int, toward step: Int, within range: ClosedRange<Int>,
+                        _ c: SegmenterConfig) -> Bool {
+        guard isStill(s[k], c) else { return false }
+        var still = 0, all = 0
+        var j = k
+        while range.contains(j), abs(s[j].timestamp.timeIntervalSince(s[k].timestamp)) <= 30 {
+            all += 1
+            if isStill(s[j], c) { still += 1 }
+            j += step
+        }
+        return 2 * still >= all
+    }
+
+    /// Slow steady movement (a stroll through a market, a steep climb) keeps every fix within the radius of a
+    /// centre that follows it, so it would pass for a row of stays. A real stay drifts around one spot; this
+    /// one makes progress: the centres of its first, middle and last thirds (by time) lie in a row, the outer
+    /// two further apart than `travelDistance`.
+    static func travels(_ s: [GeoSample], _ f: Int, _ l: Int, _ c: SegmenterConfig) -> Bool {
+        let start = s[f].timestamp
+        let third = s[l].timestamp.timeIntervalSince(start) / 3
+        guard third > 0 else { return false }
+        var sums = [(lat: Double, lon: Double, n: Double)](repeating: (0, 0, 0), count: 3)
+        for k in f...l {
+            let part = min(2, Int(s[k].timestamp.timeIntervalSince(start) / third))
+            sums[part].lat += s[k].latitude
+            sums[part].lon += s[k].longitude
+            sums[part].n += 1
+        }
+        guard sums.allSatisfy({ $0.n > 0 }) else { return false }
+        let centres = sums.map { GeoPoint($0.lat / $0.n, $0.lon / $0.n) }
+        let reach = Geo.distance(centres[0], centres[2])
+        guard reach > c.travelDistance else { return false }
+        let first = Geo.distance(centres[0], centres[1]), second = Geo.distance(centres[1], centres[2])
+        return first + second <= 1.25 * reach && min(first, second) >= 0.25 * reach
     }
 
     /// Two stays close together are one visit when only a short wander separates them, or when everything
@@ -387,15 +455,25 @@ enum TimelineSegmenter {
         // Dense fixes around a hole: the hole is real (a tunnel, a suspended app), not a sparse recording.
         let corroborated = cadence > 0 && cadence <= 25 && dt >= 6 * cadence
         let motion = [a, b].contains { isMoving($0, c) }
-        if let mode = ActivityClassifier.silentMode(distance: distance, duration: dt, start: a.point, end: b.point,
-                                                    context: context),
-           mode == .airplane || corroborated || motion {
-            return gapLeg(from: a, to: b, mode: mode, confidence: 0.35)
+        // A train is boarded on foot. Directly beside a ride of another kind (a hole at the start of a bike ride
+        // along the tracks) the silence is not a train: it is that ride when its speed fits, else unexplained.
+        let rides: [TransportMode] = [.cycling, .running, .driving, .bus]
+        let beside = [prev, next].first { $0.kind == .trip && !$0.samples.isEmpty && rides.contains($0.mode) }
+        func settled(_ mode: TransportMode) -> TransportMode {
+            guard let ride = beside?.mode, mode == .unknown || mode == .train || mode == .subway else { return mode }
+            return ModeDecoder.plausible(ride, implied: speed, p85: 0, distance: distance) ? ride : .unknown
+        }
+        if let found = ActivityClassifier.silentMode(distance: distance, duration: dt, start: a.point, end: b.point,
+                                                     context: context),
+           found == .airplane || corroborated || motion {
+            let mode = settled(found)
+            return gapLeg(from: a, to: b, mode: mode, confidence: mode == found ? 0.35 : mode == .unknown ? 0 : 0.2)
         }
         if speed >= c.gapLegMinimumSpeed && (corroborated || motion || speed >= 4) {
-            let mode = ActivityClassifier.impliedMode(distance: distance, duration: dt, start: a.point, end: b.point,
-                                                      context: context)
-            return gapLeg(from: a, to: b, mode: mode, confidence: mode == .unknown ? 0 : 0.3)
+            let found = ActivityClassifier.impliedMode(distance: distance, duration: dt, start: a.point, end: b.point,
+                                                       context: context)
+            let mode = settled(found)
+            return gapLeg(from: a, to: b, mode: mode, confidence: mode == .unknown ? 0 : mode == found ? 0.3 : 0.2)
         }
         // Slow, beside a trip that could have covered the hop itself within 20 minutes: no leg, the trip's
         // estimated start or end takes it (stitching moves the boundary).
@@ -453,7 +531,7 @@ enum TimelineSegmenter {
             let lead = isTrip ? drafts[i].leadIn : nil
             let out = isTrip ? drafts[i].leadOut : nil
             drafts[i].stats = ItemStats.compute(samples: drafts[i].samples, start: drafts[i].start,
-                                                end: drafts[i].end, leadIn: lead, leadOut: out)
+                                                end: drafts[i].end, leadIn: lead, leadOut: out, isVisit: !isTrip)
             if isTrip {
                 let line = EstimatedGaps.line(samples: drafts[i].samples, start: drafts[i].start, end: drafts[i].end,
                                               leadIn: lead, leadOut: out)
@@ -514,7 +592,22 @@ enum TimelineSegmenter {
             return skiLegs(samples, skiSegments)
         }
         return ModeDecoder.decode(samples, context: context).map { leg in
-            var d = tripDraft(Array(samples[leg.range]), mode: leg.mode, confidence: leg.confidence)
+            var d: SegmentDraft
+            if leg.range.isEmpty, let entry = leg.entry, let exit = leg.exit {
+                // One silence between two fixes its neighbours own: a leg without fixes, like a boundary gap.
+                d = gapLeg(from: samples[entry], to: samples[exit], mode: leg.mode, confidence: leg.confidence)
+            } else {
+                d = tripDraft(Array(samples[leg.range]), mode: leg.mode, confidence: leg.confidence)
+                if let entry = leg.entry {
+                    // It starts at the silence, just after the fix before it (which the previous leg keeps).
+                    let silence = d.start.timeIntervalSince(samples[entry].timestamp)
+                    d.start = samples[entry].timestamp.addingTimeInterval(min(1, silence / 2))
+                }
+                if let exit = leg.exit {
+                    d.leadOut = samples[exit].point
+                    d.end = samples[exit].timestamp
+                }
+            }
             d.modeCandidates = leg.candidates
             return d
         }
@@ -554,21 +647,32 @@ enum TimelineSegmenter {
                      radius: 0, confidence: confidence)
     }
 
-    /// Neighbouring trips with the same mode are one trip (except ski legs, where each run counts).
+    /// Neighbouring trips with the same mode are one trip (except ski legs, where each run counts). A leg without
+    /// fixes joins a neighbour of its mode too: the silence becomes an estimated stretch of that trip.
     static func mergeSameModeTrips(_ drafts: [SegmentDraft]) -> [SegmentDraft] {
         var out: [SegmentDraft] = []
         for d in drafts {
-            if var last = out.last, last.kind == .trip, d.kind == .trip, last.mode == d.mode,
-               !d.mode.isSki, !last.samples.isEmpty, !d.samples.isEmpty {
-                last.samples += d.samples
-                last.end = d.end
-                last.confidence = (last.confidence + d.confidence) / 2
-                var seen = Set<TransportMode>()
-                last.modeCandidates = (last.modeCandidates + d.modeCandidates).filter { seen.insert($0).inserted }
-                out[out.count - 1] = last
-            } else {
+            guard var last = out.last, last.kind == .trip, d.kind == .trip, last.mode == d.mode, !d.mode.isSki,
+                  !(last.samples.isEmpty && d.samples.isEmpty) else {
                 out.append(d)
+                continue
             }
+            if last.samples.isEmpty {
+                // The silence leads into the trip: the trip starts where the silence did.
+                var merged = d
+                merged.start = last.start
+                merged.confidence = d.confidence
+                out[out.count - 1] = merged
+                continue
+            }
+            if !d.samples.isEmpty { last.confidence = (last.confidence + d.confidence) / 2 }
+            last.samples += d.samples
+            last.end = d.end
+            // The line ends where the later part ends.
+            last.leadOut = d.leadOut
+            var seen = Set<TransportMode>()
+            last.modeCandidates = (last.modeCandidates + d.modeCandidates).filter { seen.insert($0).inserted }
+            out[out.count - 1] = last
         }
         return out
     }

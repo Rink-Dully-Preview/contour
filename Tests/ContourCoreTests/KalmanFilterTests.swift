@@ -67,4 +67,73 @@ final class KalmanFilterTests: XCTestCase {
         XCTAssertNotNil(far)
         XCTAssertEqual(far!.latitude, 35.6896, accuracy: 1e-9)
     }
+
+    // MARK: Audit A9 (EP-9) and A15 (EP-18)
+
+    /// 27 fixes 30 s apart along a 12 km drive: every one restarts the filter.
+    private func sparseDrive(speed: Double, course: Double) -> [GeoSample] {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = GeoPoint(35.6580, 139.7016)
+        var filter = KalmanFilter2D()
+        return (0..<27).compactMap { i in
+            let p = Geo.destination(from: a, distance: Double(i) * 450, bearing: 80)
+            return filter.process(GeoSample(timestamp: t0.addingTimeInterval(Double(i) * 30), latitude: p.latitude,
+                                            longitude: p.longitude, horizontalAccuracy: 65, speed: speed,
+                                            course: course, motion: .automotive, motionConfidence: 0.8),
+                                  accelerationVariance: 3.5)
+        }
+    }
+
+    func testARestartKeepsAnUnknownSpeedUnknown() {
+        // No speed at all: unknown stays unknown, never "known to be still".
+        let unknown = sparseDrive(speed: -1, course: -1)
+        XCTAssertEqual(unknown.count, 27)
+        XCTAssertTrue(unknown.allSatisfy { $0.speed == -1 }, "\(unknown.map(\.speed))")
+        // A speed without a course cannot seed the velocity, but it is still the fix's speed.
+        let noCourse = sparseDrive(speed: 15, course: -1)
+        XCTAssertTrue(noCourse.allSatisfy { $0.speed == 15 && $0.course == -1 }, "\(noCourse.map(\.speed))")
+        // With a course the velocity is known from the first fix, as before.
+        let full = sparseDrive(speed: 15, course: 80)
+        XCTAssertTrue(full.allSatisfy { abs($0.speed - 15) < 0.01 }, "\(full.map(\.speed))")
+        // A speed of zero without a course means "not moving", and is kept as that.
+        let still = sparseDrive(speed: 0, course: -1)
+        XCTAssertTrue(still.allSatisfy { $0.speed == 0 })
+    }
+
+    func testTheSecondFixAfterARestartHasAFilteredSpeed() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = GeoPoint(35.6580, 139.7016)
+        var filter = KalmanFilter2D()
+        let fixes: [GeoSample] = (0..<10).compactMap { i in
+            let p = Geo.destination(from: a, distance: Double(i) * 10, bearing: 80)
+            return filter.process(GeoSample(timestamp: t0.addingTimeInterval(Double(i)), latitude: p.latitude,
+                                            longitude: p.longitude, horizontalAccuracy: 5), accelerationVariance: 3.5)
+        }
+        XCTAssertEqual(fixes.first?.speed, -1)
+        XCTAssertGreaterThan(fixes.last?.speed ?? 0, 5)
+    }
+
+    func testTheSparseDriveIsLabelledTheSameFilteredOrNot() {
+        // The audit's case: false zero speeds turned this drive into a train.
+        let raw = sparseDrive(speed: -1, course: -1)
+        let drafts = TimelineSegmenter.segment(raw)
+        XCTAssertEqual(drafts.map(\.kind), [.trip], TraceReplay.describe(drafts))
+        XCTAssertEqual(drafts.first?.mode, .driving, TraceReplay.describe(drafts))
+    }
+
+    func testFixesWithoutAPlaceAreRejected() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var filter = KalmanFilter2D()
+        XCTAssertNotNil(filter.process(GeoSample(timestamp: t0, latitude: 35.6580, longitude: 139.7016),
+                                       accelerationVariance: 1))
+        for (latitude, longitude) in [(Double.nan, 139.7), (35.6, .infinity), (91, 139.7), (35.6, -181)] {
+            let bad = GeoSample(timestamp: t0.addingTimeInterval(1), latitude: latitude, longitude: longitude)
+            XCTAssertFalse(bad.hasValidPosition)
+            XCTAssertNil(filter.process(bad, accelerationVariance: 1))
+        }
+        // The state is untouched: the next good fix comes out finite and close by.
+        let next = filter.process(GeoSample(timestamp: t0.addingTimeInterval(2), latitude: 35.65801, longitude: 139.7016),
+                                  accelerationVariance: 1)
+        XCTAssertEqual(next?.latitude ?? .nan, 35.658, accuracy: 0.001)
+    }
 }

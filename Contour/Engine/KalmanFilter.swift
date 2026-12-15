@@ -100,7 +100,6 @@ struct KalmanFilter2D {
     struct Config {
         var minimumPositionNoise = 3.0
         var gateChiSquare = 16.0
-        var maximumGap: TimeInterval = 120
         /// Beyond this a constant-velocity prediction is meaningless (fixes are sparse while idle), so the filter
         /// restarts from the fix instead of extrapolating a stale velocity.
         var maximumPredictionInterval: TimeInterval = 20
@@ -116,6 +115,9 @@ struct KalmanFilter2D {
     private var covariance = Matrix.identity(4, scale: 1000)
     private var lastTime: Date?
     private var consecutiveRejects = 0
+    /// False from a restart until the state's velocity means something: the fix brought one, or a second fix
+    /// has shown how the phone moves. Until then the state's zero velocity is a placeholder.
+    private var velocityKnown = false
 
     init(config: Config = Config()) {
         self.config = config
@@ -141,14 +143,14 @@ struct KalmanFilter2D {
 
     /// Filters one fix. Returns the smoothed fix, or nil when the fix was rejected as an outlier.
     mutating func process(_ sample: GeoSample, accelerationVariance q: Double) -> GeoSample? {
-        guard sample.horizontalAccuracy >= 0 else { return nil }
+        guard sample.horizontalAccuracy >= 0, sample.hasValidPosition else { return nil }
         guard isInitialized, let last = lastTime else {
             initialize(with: sample)
             return output(for: sample)
         }
         let dt = sample.timestamp.timeIntervalSince(last)
         if dt < 0 { return nil }
-        if dt > min(config.maximumGap, config.maximumPredictionInterval) {
+        if dt > config.maximumPredictionInterval {
             initialize(with: sample)
             return output(for: sample)
         }
@@ -203,19 +205,23 @@ struct KalmanFilter2D {
         covariance = ikh * covariance * ikh.transposed + k * r * k.transposed
         consecutiveRejects = 0
         lastTime = sample.timestamp
+        velocityKnown = true
         return output(for: sample)
     }
 
     private mutating func initialize(with sample: GeoSample) {
         projection = LocalProjection(origin: sample.point)
         var vx = 0.0, vy = 0.0, velocityVariance = 9.0
+        velocityKnown = false
         if sample.speed >= 0 && sample.speed < 0.5 && sample.course < 0 {
             velocityVariance = 0.25
+            velocityKnown = true
         } else if sample.speed >= 0 && sample.course >= 0 {
             let c = sample.course * .pi / 180
             vx = sample.speed * sin(c)
             vy = sample.speed * cos(c)
             velocityVariance = 1
+            velocityKnown = true
         }
         state = Matrix(rows: 4, cols: 1, values: [0, 0, vx, vy])
         let sigma = max(config.minimumPositionNoise, sample.horizontalAccuracy)
@@ -261,9 +267,15 @@ struct KalmanFilter2D {
         var out = raw
         out.latitude = p.latitude
         out.longitude = p.longitude
+        out.horizontalAccuracy = min(raw.horizontalAccuracy, max(1, positionSigma))
+        // Right after a restart nothing is known about the velocity: the fix keeps its own speed and course
+        // (-1 when it had none). Writing 0 would say "known to be still", and everything after reads it so.
+        guard velocityKnown else {
+            out.speed = raw.speed.isFinite ? raw.speed : -1
+            return out
+        }
         out.speed = speed
         out.course = speed > 0.3 ? course : -1
-        out.horizontalAccuracy = min(raw.horizontalAccuracy, max(1, positionSigma))
         return out
     }
 }

@@ -52,6 +52,13 @@ struct GeoSample: Codable, Hashable, Sendable {
     }
 
     var point: GeoPoint { GeoPoint(latitude: latitude, longitude: longitude) }
+
+    /// Whether the fix has a real place and time: finite coordinates in range. One NaN latitude from a broken
+    /// import otherwise turns a short walk into 40,000 km and stays in the filter's state.
+    var hasValidPosition: Bool {
+        latitude.isFinite && longitude.isFinite && abs(latitude) <= 90 && abs(longitude) <= 180
+            && timestamp.timeIntervalSinceReferenceDate.isFinite
+    }
 }
 
 struct GeoBounds: Equatable, Sendable {
