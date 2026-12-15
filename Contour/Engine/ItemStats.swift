@@ -94,15 +94,24 @@ struct ItemStats: Codable, Equatable, Sendable {
 }
 
 /// Display formatting shared by the app and the widget. Numbers are meant for SF Mono.
+///
+/// The numbers come from stored items, some of them imported: a broken one (NaN, infinite, 1e30 m) shows as
+/// `Format.missing` and never traps in an integer conversion, so the timeline always opens.
 enum Format {
+    static let missing = "—"
+
+    /// The value rounded to a whole number, when it is one an `Int` can hold.
+    private static func whole(_ value: Double) -> Int? { Int(exactly: value.rounded()) }
+
     static func distance(_ meters: Double) -> String {
-        if meters < 1_000 { return "\(Int(meters.rounded())) m" }
+        guard meters.isFinite else { return missing }
+        if meters < 1_000 { return whole(meters).map { "\($0) m" } ?? missing }
         if meters < 100_000 { return String(format: "%.1f km", meters / 1_000) }
-        return "\(Int((meters / 1_000).rounded())) km"
+        return whole(meters / 1_000).map { "\($0) km" } ?? missing
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded())
+        guard let total = whole(seconds) else { return missing }
         let h = total / 3_600, m = (total % 3_600) / 60
         if h > 0 { return m > 0 ? "\(h)h \(m)m" : "\(h)h" }
         if m > 0 { return "\(m) min" }
@@ -110,10 +119,11 @@ enum Format {
     }
 
     static func speedKmh(_ metersPerSecond: Double) -> String {
-        String(format: "%.1f km/h", max(0, metersPerSecond) * 3.6)
+        guard metersPerSecond.isFinite else { return missing }
+        return String(format: "%.1f km/h", max(0, metersPerSecond) * 3.6)
     }
 
-    static func elevation(_ meters: Double) -> String { "\(Int(meters.rounded())) m" }
+    static func elevation(_ meters: Double) -> String { whole(meters).map { "\($0) m" } ?? missing }
 
     static func coordinate(_ p: GeoPoint) -> String {
         String(format: "%.5f, %.5f", p.latitude, p.longitude)

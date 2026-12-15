@@ -192,6 +192,24 @@ final class TimelineSegmenterTests: XCTestCase {
         XCTAssertEqual(S.checkInvariants(recorder, samples), [])
     }
 
+    // MARK: Bad input
+
+    /// Audit A15 (EP-18): one fix without a real place does not become a 40,000 km walk.
+    func testAFixWithoutAPlaceIsLeftOut() {
+        let far = Geo.destination(from: S.park, distance: 400, bearing: 60)
+        var walk = S.walk([S.park, far], from: S.t0, seed: 9)
+        let clean = TimelineSegmenter.segment(walk)
+        walk[100].latitude = .nan
+        walk[150].longitude = .infinity
+        walk[200].latitude = 123
+        let drafts = TimelineSegmenter.segment(walk)
+        XCTAssertEqual(drafts.map(\.mode), [.walking], TraceReplay.describe(drafts))
+        XCTAssertEqual(drafts.first?.stats.distance ?? 0, clean.first?.stats.distance ?? -1, accuracy: 10)
+        XCTAssertEqual(drafts.first?.samples.count, walk.count - 3)
+        XCTAssertTrue(drafts.allSatisfy { $0.center.latitude.isFinite && $0.stats.distance.isFinite })
+        XCTAssertEqual(TraceReplay.simulateRecorder(walk).first?.samples.count, walk.count - 3)
+    }
+
     // MARK: Traces
 
     func testRawTraceRoundTripsAndReplays() throws {

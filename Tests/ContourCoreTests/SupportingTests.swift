@@ -123,5 +123,36 @@ final class InsightsTests: XCTestCase {
         XCTAssertEqual(Format.distance(12_345), "12.3 km")
         XCTAssertEqual(Format.duration(3_900), "1h 5m")
         XCTAssertEqual(Format.duration(300), "5 min")
+        XCTAssertEqual(Format.duration(42), "42 s")
+        XCTAssertEqual(Format.distance(250_400), "250 km")
+        XCTAssertEqual(Format.elevation(1_680.4), "1680 m")
+        XCTAssertEqual(Format.speedKmh(10), "36.0 km/h")
+    }
+
+    /// Audit EF-1: a broken stored number (an imported 1e30 m, a NaN) shows as a dash and never traps.
+    func testFormatSurvivesBrokenNumbers() {
+        let broken: [Double] = [.nan, .infinity, -.infinity, 1e30, -1e30, .greatestFiniteMagnitude]
+        for value in broken {
+            XCTAssertFalse(Format.distance(value).isEmpty)
+            XCTAssertFalse(Format.duration(value).isEmpty)
+            XCTAssertFalse(Format.elevation(value).isEmpty)
+            XCTAssertFalse(Format.speedKmh(value).isEmpty)
+        }
+        XCTAssertEqual(Format.distance(.nan), Format.missing)
+        XCTAssertEqual(Format.distance(.infinity), Format.missing)
+        XCTAssertEqual(Format.distance(1e30), Format.missing)
+        XCTAssertEqual(Format.distance(-1e30), Format.missing)
+        XCTAssertEqual(Format.duration(.nan), Format.missing)
+        XCTAssertEqual(Format.duration(1e30), Format.missing)
+        XCTAssertEqual(Format.duration(-.infinity), Format.missing)
+        XCTAssertEqual(Format.elevation(.nan), Format.missing)
+        XCTAssertEqual(Format.elevation(1e30), Format.missing)
+        XCTAssertEqual(Format.speedKmh(.nan), Format.missing)
+        XCTAssertEqual(Format.speedKmh(.infinity), Format.missing)
+        // Large but real values still print, and negatives do not go below zero where that makes no sense.
+        XCTAssertEqual(Format.distance(40_075_000), "40075 km")
+        XCTAssertEqual(Format.duration(-5), "0 s")
+        XCTAssertEqual(Format.speedKmh(-3), "0.0 km/h")
+        XCTAssertEqual(Format.duration(1e9), "277777h 46m")
     }
 }

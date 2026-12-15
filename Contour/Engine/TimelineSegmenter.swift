@@ -88,8 +88,9 @@ enum TimelineSegmenter {
 
     static func segment(_ input: [GeoSample], config: SegmenterConfig = SegmenterConfig(),
                         context: ClassifierContext = ClassifierContext()) -> [SegmentDraft] {
+        // Fixes without a real place (a NaN from a broken import) are left out like hopelessly vague ones.
         let samples = input
-            .filter { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= config.maximumAccuracy }
+            .filter { $0.hasValidPosition && $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= config.maximumAccuracy }
             .sorted { $0.timestamp < $1.timestamp }
         guard !samples.isEmpty else { return [] }
 
