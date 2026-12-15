@@ -350,9 +350,11 @@ final class TimelineUIState {
         scrubIndex = nil
         scrubCoordinate = nil
         move(to: cameraFraming(g, skiDay: skiDay))
-        if item.isTrip && isNew {
+        if item.isTrip && isNew && !Theme.reduceMotion {
             animator.run(duration: 0.9) { [weak self] p in self?.drawProgress = p }
-        } else if !item.isTrip {
+        } else if !item.isTrip || Theme.reduceMotion {
+            // With Reduce Motion the route is simply there; it is not drawn in.
+            animator.stop()
             drawProgress = 1
         }
     }
@@ -393,6 +395,12 @@ final class TimelineUIState {
         }
         guard !pts.isEmpty else { return }
         move(to: cameraFitting(pts, altitudes: heights, pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
+    }
+
+    /// Frames a set of places (the Places tab), flat enough to read their names.
+    func framePlaces(_ points: [GeoPoint]) {
+        guard !points.isEmpty else { return }
+        move(to: cameraFitting(points, pitch: is3D ? 25 : 0, heading: 0, minimumSpan: 900))
     }
 
     /// Opens the place screen for a visit's place (does nothing for an unnamed visit without a place).

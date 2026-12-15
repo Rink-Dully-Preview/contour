@@ -71,7 +71,8 @@ struct CalendarSheet: View {
                 .foregroundStyle(Theme.primary)
                 .frame(width: 36, height: 36)
                 .background(Circle().fill(Theme.surface))
-                .contentShape(Circle())
+                .frame(width: Theme.minTap, height: Theme.minTap)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressScale())
         .accessibilityLabel(label)
@@ -189,9 +190,10 @@ struct TodayPill: View {
                 .font(Theme.sans(13, .semibold))
                 .foregroundStyle(Theme.primary)
                 .padding(.horizontal, 12)
-                .frame(minHeight: 30)
+                .frame(minHeight: 32)
                 .background(Capsule().fill(Theme.surface))
-                .contentShape(Capsule())
+                .frame(minHeight: Theme.minTap)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressScale())
         .accessibilityLabel("Go to today")

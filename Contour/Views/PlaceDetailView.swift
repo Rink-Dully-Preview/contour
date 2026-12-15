@@ -168,9 +168,11 @@ struct PlaceDetailView: View {
                         .foregroundStyle(Theme.secondary)
                         .frame(width: 32, height: 32)
                         .background(Circle().fill(Theme.surface))
-                        .contentShape(Circle())
+                        .frame(width: Theme.minTap, height: Theme.minTap)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScale())
+                .accessibilityLabel("Close")
             }
             Text(sinceLine)
                 .font(Theme.num(14))
@@ -268,13 +270,13 @@ struct PlaceDetailView: View {
             .chartYAxis {
                 AxisMarks(position: .trailing, values: [0, top]) { _ in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                    AxisValueLabel().font(Theme.num(9)).foregroundStyle(Theme.tertiary)
+                    AxisValueLabel().font(Theme.num(11)).foregroundStyle(Theme.secondary)
                 }
             }
             .chartXAxis {
                 AxisMarks(values: .stride(by: .month)) { _ in
                     AxisValueLabel(format: Date.FormatStyle.dateTime.month(.narrow))
-                        .font(Theme.num(9)).foregroundStyle(Theme.tertiary)
+                        .font(Theme.num(11)).foregroundStyle(Theme.secondary)
                 }
             }
             .frame(height: 96)

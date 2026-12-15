@@ -11,54 +11,127 @@ struct PhotoStrip: View {
             InstrumentLabel(text: "Photos · \(ids.count)")
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
-                    ForEach(ids, id: \.self) { id in
-                        ZStack {
-                            if ui.expandedPhotoID != id {
-                                AssetImage(id: id, targetSize: CGSize(width: 240, height: 240))
-                                    .matchedGeometryEffect(id: "photo-\(id)", in: ns)
-                                    .frame(width: 96, height: 96)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            } else {
-                                Color.clear.frame(width: 96, height: 96)
-                            }
-                        }
-                        .onTapGesture {
+                    ForEach(Array(ids.enumerated()), id: \.element) { index, id in
+                        Button {
                             withAnimation(Theme.spring) { ui.expandedPhotoID = id }
+                        } label: {
+                            thumbnail(id)
                         }
+                        .buttonStyle(PressScale())
+                        .accessibilityLabel("Photo \(index + 1) of \(ids.count)")
+                        .accessibilityHint("Opens it full screen")
                     }
                 }
             }
             .scrollIndicators(.hidden)
         }
     }
+
+    @ViewBuilder
+    private func thumbnail(_ id: String) -> some View {
+        if ui.expandedPhotoID != id {
+            AssetImage(id: id, targetSize: CGSize(width: 240, height: 240))
+                .matchedGeometryEffect(id: "photo-\(id)", in: ns)
+                .frame(width: 96, height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        } else {
+            Color.clear.frame(width: 96, height: 96)
+        }
+    }
 }
 
-/// Full-size photo over everything, grown from its thumbnail.
+/// Full-screen photos over everything, grown from the tapped thumbnail: opaque black, the whole photo, swipe
+/// sideways between the item's photos, swipe down or the close button to leave.
 struct PhotoViewer: View {
-    let id: String
+    let ids: [String]
+    @Binding var current: String?
+    /// "Yoyogi Park · 07:50".
+    let caption: String
     let ns: Namespace.ID
     let onClose: () -> Void
+    @State private var drag: CGFloat = 0
+
+    private var position: Int { (ids.firstIndex { $0 == current } ?? 0) + 1 }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.94)
+        ZStack(alignment: .top) {
+            Color.black
+                .opacity(1 - min(0.6, Double(abs(drag)) / 500))
                 .ignoresSafeArea()
-                .onTapGesture(perform: onClose)
                 .transition(.opacity)
-            VStack(spacing: 12) {
-                Spacer()
-                AssetImage(id: id, targetSize: CGSize(width: 1_600, height: 1_600))
-                    .matchedGeometryEffect(id: "photo-\(id)", in: ns)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 460)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .padding(.horizontal, 14)
-                    .onTapGesture(perform: onClose)
-                Text(id.hasPrefix("demo:") ? "DEMO PHOTO" : "TAP TO CLOSE")
-                    .font(Theme.num(10, .medium))
-                    .foregroundStyle(Theme.tertiary)
-                Spacer()
+            TabView(selection: $current) {
+                ForEach(ids, id: \.self) { id in
+                    AssetImage(id: id, targetSize: CGSize(width: 1_600, height: 1_600), fit: true)
+                        .modifier(PhotoMatch(id: id, ns: ns, active: current == id))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .tag(Optional(id))
+                        .accessibilityLabel(caption)
+                }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .offset(y: max(0, drag))
+            .simultaneousGesture(dismissDrag)
+            .ignoresSafeArea()
+            topBar
+            Text(caption)
+                .font(Theme.sans(14, .medium))
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 18)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 24)
+                .opacity(drag > 0 ? 0 : 1)
+        }
+        .sensoryFeedback(.selection, trigger: current)
+        .accessibilityAction(.escape, onClose)
+    }
+
+    private var topBar: some View {
+        HStack {
+            if ids.count > 1 {
+                Text("\(position) of \(ids.count)")
+                    .font(Theme.num(14, .medium))
+                    .foregroundStyle(Theme.secondary)
+                    .contentTransition(.numericText())
+                    .animation(Theme.snap, value: position)
+            }
+            Spacer()
+            InstrumentButton(symbol: "xmark", label: "Close photo", action: onClose)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+        .opacity(drag > 0 ? 0 : 1)
+    }
+
+    /// Pull down to close; a short pull springs back.
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard abs(value.translation.height) > abs(value.translation.width) else { return }
+                drag = value.translation.height
+            }
+            .onEnded { value in
+                if value.translation.height > 120 || value.predictedEndTranslation.height > 260 {
+                    onClose()
+                } else {
+                    withAnimation(Theme.snap) { drag = 0 }
+                }
+            }
+    }
+}
+
+/// Ties only the photo on screen to its thumbnail: a page that is not showing must not take a thumbnail's frame.
+private struct PhotoMatch: ViewModifier {
+    let id: String
+    let ns: Namespace.ID
+    let active: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            content.matchedGeometryEffect(id: "photo-\(id)", in: ns)
+        } else {
+            content
         }
     }
 }
@@ -144,7 +217,7 @@ struct PlacePhotoViewer: View {
                     .contentTransition(.numericText())
                     .animation(Theme.snap, value: position)
                 Spacer()
-                InstrumentButton(symbol: "xmark") { dismiss() }
+                InstrumentButton(symbol: "xmark", label: "Close photo") { dismiss() }
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)

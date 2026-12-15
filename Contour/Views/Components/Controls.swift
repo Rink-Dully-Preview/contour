@@ -14,8 +14,8 @@ struct PillTabs<T: Hashable>: View {
                     withAnimation(Theme.spring) { selection = tab }
                 } label: {
                     Text(title(tab))
-                        .font(Theme.sans(13, .semibold))
-                        .foregroundStyle(selection == tab ? Theme.primary : Theme.tertiary)
+                        .font(Theme.sans(14, .semibold))
+                        .foregroundStyle(selection == tab ? Theme.primary : Theme.secondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background {
@@ -24,9 +24,11 @@ struct PillTabs<T: Hashable>: View {
                             }
                         }
                         .fixedSize()
-                        .contentShape(Capsule())
+                        .frame(minHeight: Theme.minTap)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == tab ? .isSelected : [])
             }
             Spacer(minLength: 0)
         }
@@ -48,10 +50,10 @@ struct PillSegment<T: Hashable>: View {
                     withAnimation(Theme.spring) { selection = option }
                 } label: {
                     Text(title(option))
-                        .font(Theme.sans(12, .semibold))
-                        .foregroundStyle(selection == option ? Theme.primary : Theme.tertiary)
+                        .font(Theme.sans(13, .semibold))
+                        .foregroundStyle(selection == option ? Theme.primary : Theme.secondary)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 8)
                         .background {
                             if selection == option {
                                 Capsule().fill(Theme.selection).matchedGeometryEffect(id: "pill", in: pill)
@@ -60,10 +62,12 @@ struct PillSegment<T: Hashable>: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == option ? .isSelected : [])
             }
         }
         .padding(3)
         .background(Capsule().fill(Theme.surface))
+        .frame(minHeight: Theme.minTap)
         .sensoryFeedback(.selection, trigger: selection)
     }
 }
@@ -140,5 +144,30 @@ struct DashedRule: View {
             .stroke(color, style: StrokeStyle(lineWidth: geo.size.height, lineCap: .round, dash: [2, 4]))
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// A round icon button on the sheet: a #121214 disc (or none) inside a 44 pt target, always with a spoken label.
+struct RoundIconButton: View {
+    enum Style { case filled, plain }
+
+    let symbol: String
+    let label: String
+    var style: Style = .filled
+    var size: CGFloat = 36
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.primary)
+                .frame(width: size, height: size)
+                .background { if style == .filled { Circle().fill(Theme.surface) } }
+                .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel(label)
     }
 }
