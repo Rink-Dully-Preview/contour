@@ -89,7 +89,8 @@ struct ProfileChartView: View {
         return last.timeIntervalSince(first)
     }
 
-    private var averageSpeed: Double { duration > 0 ? geometry.length / duration : 0 }
+    /// On the trip's own distance, like the summary line and the stat grid.
+    private var averageSpeed: Double { duration > 0 ? geometry.reportedDistance / duration : 0 }
 
     private func reading(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
