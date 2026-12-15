@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// One-tap mode fix (issue #4): the trip's likely modes as chips, the current one lit in its mode colour.
-/// A tap sets the mode (tapping the current one confirms it) and offers the change for undo.
+/// One-tap mode fix (issue #4): the trip's likely modes as titled chips in a scrolling row, the current one lit in
+/// its mode colour, and "Other" at the end for the full list. A tap sets the mode (tapping the current one confirms
+/// it) and offers the change for undo. The layout is the same for every trip.
 struct ModeStrip: View {
     @Bindable var ui: TimelineUIState
     let item: TimelineItem
@@ -9,57 +10,59 @@ struct ModeStrip: View {
     @State private var picks = 0
 
     var body: some View {
-        // Titles on every chip when they fit, only on the current one when not, and a scrolling row as a last
-        // resort (large Dynamic Type).
-        ViewThatFits(in: .horizontal) {
-            chips(titles: .all)
-            chips(titles: .current)
-            ScrollView(.horizontal) {
-                chips(titles: .current)
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(item.quickModes.filter { $0 != .unknown }) { mode in
+                    chip(mode)
+                }
+                otherMenu
             }
-            .scrollIndicators(.hidden)
         }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
         .sensoryFeedback(.selection, trigger: picks)
     }
 
-    private enum Titles { case all, current }
-
-    private func chips(titles: Titles) -> some View {
-        HStack(spacing: 6) {
-            ForEach(item.quickModes) { mode in
-                chip(mode, showsTitle: titles == .all || mode == item.mode)
-            }
-        }
-    }
-
-    private func chip(_ mode: TransportMode, showsTitle: Bool) -> some View {
+    private func chip(_ mode: TransportMode) -> some View {
         let isCurrent = mode == item.mode
-        let tint = isCurrent ? mode.color : Theme.secondary
         return Button {
             pick(mode)
         } label: {
-            HStack(spacing: 5) {
-                if mode == .unknown {
-                    Text("?").font(Theme.num(13, .bold))
-                } else {
-                    Image(systemName: mode.symbol).font(.system(size: 11, weight: .semibold))
-                    if showsTitle {
-                        Text(mode.title).font(Theme.sans(12, .semibold)).lineLimit(1).fixedSize()
-                    }
-                }
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, showsTitle && mode != .unknown ? 10 : 0)
-            .frame(minWidth: 32, minHeight: 30)
-            .background {
-                Capsule().fill(isCurrent ? mode.color.opacity(0.2) : Theme.fill)
-            }
-            .contentShape(Capsule())
+            chipLabel(symbol: mode.symbol, title: mode.title, tint: isCurrent ? mode.color : Theme.secondary,
+                      fill: isCurrent ? mode.color.opacity(0.2) : Theme.fill)
         }
         .buttonStyle(PressScale())
-        .accessibilityLabel(mode == .unknown ? "Not sure" : mode.title)
+        .accessibilityLabel(mode.title)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .animation(Theme.snap, value: isCurrent)
+    }
+
+    /// Every mode, plus "Not sure".
+    private var otherMenu: some View {
+        Menu {
+            ForEach(TransportMode.editable) { mode in
+                Button { pick(mode) } label: { Label(mode.title, systemImage: mode.symbol) }
+            }
+            Divider()
+            Button { pick(.unknown) } label: { Label("Not sure", systemImage: "questionmark") }
+        } label: {
+            chipLabel(symbol: "ellipsis", title: item.mode == .unknown ? "Not sure" : "Other",
+                      tint: Theme.secondary, fill: Theme.fill)
+        }
+        .accessibilityLabel("Other modes")
+    }
+
+    private func chipLabel(symbol: String, title: String, tint: Color, fill: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
+            Text(title).font(Theme.sans(13, .semibold)).lineLimit(1).fixedSize()
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 11)
+        .frame(minHeight: 32)
+        .background(Capsule().fill(fill))
+        .frame(minHeight: Theme.minTap)
+        .contentShape(Rectangle())
     }
 
     private func pick(_ mode: TransportMode) {
@@ -88,7 +91,7 @@ struct ModeUndoToast: View {
                     .font(Theme.sans(14, .bold))
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 6)
-                    .frame(minHeight: 32)
+                    .frame(minHeight: Theme.minTap)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressScale())
@@ -100,7 +103,7 @@ struct ModeUndoToast: View {
     }
 
     private var message: String {
-        let name = change.to == .unknown ? "?" : change.to.title
+        let name = change.to == .unknown ? "Not sure" : change.to.title
         return change.from == change.to ? "Kept \(name)" : "Changed to \(name)"
     }
 }
