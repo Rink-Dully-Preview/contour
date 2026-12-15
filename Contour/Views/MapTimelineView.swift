@@ -62,6 +62,25 @@ struct DayScene: View {
     }
 
     private var isSkiDay: Bool { items.filter { $0.mode == .skiing }.count >= 2 }
+    private var showsDetail: Bool { ui.tab == .timeline && ui.expandedID != nil }
+
+    /// "Changed to Cycle · Undo" after a mode change (issue #4), or "Merged with Walk · Undo" after a merge, split
+    /// or conversion, over the bottom of the screen. One at a time; each goes away on its own.
+    @ViewBuilder private var undoBar: some View {
+        if let change = ui.modeUndo {
+            ModeUndoToast(change: change) { undo(change) }
+                .modifier(UndoBarPlacement(id: change.id, seconds: 4) {
+                    if ui.modeUndo?.id == change.id { ui.modeUndo = nil }
+                })
+        } else if let notice = ui.editUndo {
+            UndoToast(message: notice.message, onUndo: { undo(notice) }) {
+                EditGlyph(symbol: notice.symbol)
+            }
+            .modifier(UndoBarPlacement(id: notice.id, seconds: 8) {
+                if ui.editUndo?.id == notice.id { ui.editUndo = nil }
+            })
+        }
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -71,26 +90,12 @@ struct DayScene: View {
                 MapHUD(ui: ui, items: items, isSkiDay: isSkiDay, scope: mapScope)
                     .opacity(ui.detent == .full ? 0 : 1)
                     .animation(Theme.spring, value: ui.detent)
-                ContourSheet(detent: $ui.detent) {
-                    SheetHeader(ui: ui)
+                ContourSheet(detent: $ui.detent, contentScrolls: showsDetail) {
+                    SheetHeader(ui: ui, items: items, ns: ns)
                 } content: { isFull in
                     SheetBody(ui: ui, items: items, isSkiDay: isSkiDay, ns: ns, isFull: isFull)
                 }
-                if let change = ui.modeUndo {
-                    // "Changed to Cycle · Undo" over the bottom of the screen (issue #4).
-                    ModeUndoToast(change: change) { undo(change) }
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .id(change.id)
-                        .task(id: change.id) {
-                            try? await Task.sleep(nanoseconds: 4_000_000_000)
-                            guard !Task.isCancelled, ui.modeUndo?.id == change.id else { return }
-                            withAnimation(Theme.spring) { ui.modeUndo = nil }
-                        }
-                        .zIndex(5)
-                }
+                undoBar.zIndex(5)
                 if ui.expandedPhotoID != nil {
                     let item = items.first { $0.photoIDs.contains(ui.expandedPhotoID ?? "") }
                     PhotoViewer(ids: item?.photoIDs ?? [ui.expandedPhotoID ?? ""], current: $ui.expandedPhotoID,
@@ -112,8 +117,9 @@ struct DayScene: View {
         .task { await setUp() }
         .onAppear { _ = expandPending() }
         .onChange(of: ui.day) { _, _ in
-            // A mode change on another day can no longer be undone from here.
+            // An edit on another day can no longer be undone from here.
             if ui.modeUndo != nil { ui.modeUndo = nil }
+            if ui.editUndo != nil { ui.editUndo = nil }
             if expandPending() { return }
             // An item already opened on the new day (from the place screen) stays open.
             if let id = ui.expandedID, items.contains(where: { $0.id == id }) { return }
@@ -167,6 +173,12 @@ struct DayScene: View {
             model.editor.undo(change, on: item)
         }
         withAnimation(Theme.spring) { ui.modeUndo = nil }
+    }
+
+    /// Undo from the bar: puts the merged, split or converted items back as they were (if nothing changed since).
+    private func undo(_ notice: EditUndoNotice) {
+        notice.undo.undo(using: model.editor)
+        withAnimation(Theme.spring) { ui.editUndo = nil }
     }
 
     /// First appearance: frame the day, then (for screenshot runs) open the requested screen.
@@ -231,6 +243,21 @@ struct DayScene: View {
                 let close = MapCamera(centerCoordinate: run.coordinate, distance: 1_800, heading: 0, pitch: 40)
                 ui.flight = TimelineUIState.Flight(id: ui.flight.id + 1, target: close)
             }
+        case "tripfull":
+            // The whole trip detail: summary, profile, figures and the labelled edit actions.
+            if let train = items.first(where: { $0.mode == .train }) ?? items.first(where: \.isTrip) {
+                ui.expand(train, skiDay: isSkiDay)
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                withAnimation(Theme.spring) { ui.detent = .full }
+            }
+        case "visit":
+            // A named place visited more than once, without photos (the photo screen covers those).
+            let visits = items.filter { $0.isVisit && $0.place != nil }
+            if let visit = visits.first(where: { $0.photoIDs.isEmpty && ($0.place?.visitCount ?? 0) > 1 }) ?? visits.first {
+                ui.expand(visit, skiDay: false)
+            }
+        case "settings", "settingsend", "developer":
+            ui.showSettings = true
         case "photo":
             if let visit = items.first(where: { !$0.photoIDs.isEmpty }) {
                 ui.expand(visit, skiDay: false)
@@ -254,7 +281,11 @@ struct MapHUD: View {
     var body: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 8) {
-                LiveChip(live: model.live, isDemo: model.isDemo, isLoading: model.demoLoading)
+                if let reason = pauseReason {
+                    PausedChip(reason: reason) { ui.showSettings = true }
+                } else {
+                    LiveChip(live: model.live, isDemo: model.isDemo, isLoading: model.demoLoading)
+                }
                 MapScaleView(scope: scope)
             }
             .padding(.top, 8)
@@ -273,6 +304,54 @@ struct MapHUD: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 4)
+    }
+
+    /// Why nothing is being recorded although recording is switched on (nil when it is recording, or switched off).
+    /// The "paused" screenshot shows the Precise Location case over the demo days.
+    private var pauseReason: String? {
+        if model.launchScreen == "paused" { return "Precise Location is off" }
+        guard model.trackingEnabled, !model.isDemo else { return nil }
+        if model.storageError != nil { return "Storage unavailable" }
+        if !model.location.isAuthorized { return "Location access needed" }
+        if model.reducedAccuracy { return "Precise Location is off" }
+        return nil
+    }
+}
+
+/// "Recording paused · Precise Location is off ›": the same quiet glass pill as the live chip, tapping through to
+/// Settings, where the matching row explains it and opens iOS Settings.
+struct PausedChip: View {
+    let reason: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(Theme.secondary)
+                Text("Recording paused")
+                    .font(Theme.sans(12, .semibold))
+                    .foregroundStyle(Theme.primary)
+                Text(reason)
+                    .font(Theme.sans(12, .medium))
+                    .foregroundStyle(Theme.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Theme.tertiary)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 28)
+            .glassCapsule()
+            .frame(minHeight: Theme.minTap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScale())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Recording paused, \(reason)")
+        .accessibilityHint("Opens Settings")
+        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -318,33 +397,35 @@ struct LiveChip: View {
     }
 
     private var detail: String? {
-        if isDemo { return isLoading ? "Building days…" : nil }
-        return live.isTracking ? nil : "Paused"
+        isDemo && isLoading ? "Building days…" : nil
     }
 }
 
 /// The top of the sheet. On Timeline: the day (tap for the calendar), Today, the day arrows grouped at the trailing
 /// edge so they never move, and settings. On the other tabs: the tab's own title and settings, since the day
-/// controls nothing there. The tabs sit below, hidden while a visit or trip is open (its detail has its own back
-/// link), and today's live strip under them.
+/// controls nothing there. With a visit or trip open: the way back to its day and the item's title, nothing else
+/// (like a pushed page). The tabs sit below the day and tab headers, and today's live strip under them.
 struct SheetHeader: View {
     @Bindable var ui: TimelineUIState
+    let items: [TimelineItem]
+    let ns: Namespace.ID
     @Environment(AppModel.self) private var model
 
     private var isToday: Bool { Calendar.current.isDateInToday(ui.day) }
-    private var showsDay: Bool { ui.tab == .timeline }
-    private var showsTabs: Bool { ui.expandedID == nil || ui.tab != .timeline }
+    private var openItem: TimelineItem? {
+        guard ui.tab == .timeline, let id = ui.expandedID else { return nil }
+        return items.first { $0.id == id }
+    }
+    private var showsTabs: Bool { openItem == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 4) {
-                if showsDay { dayTitle } else { tabTitle }
-                Spacer(minLength: 8)
-                if showsDay { dayControls }
-                RoundIconButton(symbol: "gearshape", label: "Settings") { ui.showSettings = true }
+            if let item = openItem {
+                ItemHeader(item: item, dayTitle: title, ns: ns) { ui.collapse() }
+                    .transition(.opacity)
+            } else {
+                mainRow
             }
-            .frame(minHeight: 48)
-            .foregroundStyle(Theme.primary)
             if showsTabs {
                 PillTabs(selection: $ui.tab, tabs: SheetTab.allCases) { $0.title }
                     .transition(.opacity)
@@ -359,6 +440,17 @@ struct SheetHeader: View {
         .animation(Theme.spring, value: isToday)
         .animation(Theme.spring, value: showsTabs)
         .sensoryFeedback(.selection, trigger: ui.day)
+    }
+
+    private var mainRow: some View {
+        HStack(alignment: .center, spacing: 4) {
+            if ui.tab == .timeline { dayTitle } else { tabTitle }
+            Spacer(minLength: 8)
+            if ui.tab == .timeline { dayControls }
+            RoundIconButton(symbol: "gearshape", label: "Settings") { ui.showSettings = true }
+        }
+        .frame(minHeight: 48)
+        .foregroundStyle(Theme.primary)
     }
 
     /// "Yesterday ⌄ / Sunday 13 December": a button that opens the calendar.
@@ -429,6 +521,66 @@ struct SheetHeader: View {
     }
 }
 
+/// The header of an open visit or trip: "‹ Yesterday" back to the day, then the item's glyph and title (which
+/// grows out of the timeline row).
+struct ItemHeader: View {
+    let item: TimelineItem
+    let dayTitle: String
+    let ns: Namespace.ID
+    let onBack: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                backButton
+                Spacer(minLength: 8)
+                if item.isUserEdited {
+                    Text("Edited")
+                        .font(Theme.sans(12, .semibold))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 26)
+                        .background(Capsule().fill(Theme.surface))
+                }
+            }
+            .padding(.trailing, 8)
+            titleRow
+        }
+    }
+
+    private var backButton: some View {
+        Button(action: onBack) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                Text(dayTitle).font(Theme.sans(16, .semibold))
+            }
+            .foregroundStyle(Theme.accent)
+            .frame(minHeight: Theme.minTap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel("Back to \(dayTitle)")
+    }
+
+    private var titleRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            if item.isTrip {
+                ModeGlyph(mode: item.mode, size: 28)
+            } else {
+                VisitDot(selected: true, size: 10).frame(width: 28, height: 28)
+            }
+            Text(item.title)
+                .font(Theme.display(24, .semibold))
+                .foregroundStyle(Theme.primary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.bottom, 4)
+    }
+}
+
 /// Today's live numbers under the tabs.
 struct LiveStrip: View {
     let live: LiveStatus
@@ -479,5 +631,26 @@ struct SheetBody: View {
         }
         .transition(.opacity)
         .animation(Theme.spring, value: ui.tab)
+    }
+}
+
+/// Bottom of the screen, sliding in, and gone after `seconds` unless replaced.
+private struct UndoBarPlacement: ViewModifier {
+    let id: UUID
+    let seconds: Double
+    let expire: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .id(id)
+            .task(id: id) {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled else { return }
+                withAnimation(Theme.spring) { expire() }
+            }
     }
 }

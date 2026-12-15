@@ -14,6 +14,8 @@ struct ExploreView: View {
         let revision: Int
         let calendar: Calendar
         let localities: [UInt64: String]
+        /// The tiles' prefecture and country: districts are keyed by them (EF-6).
+        let regions: [UInt64: ExploreRegion]
         let timeline: ExploreTimeline
         let home: GeoPoint?
         /// When it was worked out: while recording, saves come every few seconds, and the whole history is not
@@ -147,7 +149,8 @@ struct ExploreView: View {
         let regions = fog.regions
         let now = Date()
         let existing: TimelineCache? = timelineCache.flatMap { (cache: TimelineCache) -> TimelineCache? in
-            usable(cache, for: request, calendar: calendar, localities: localities, now: now) ? cache : nil
+            usable(cache, for: request, calendar: calendar, localities: localities, regions: regions, now: now)
+                ? cache : nil
         }
         // First what the fog store alone knows (area, cells, districts), with the last trip summary while a new
         // one is worked out: the headline never waits on the whole history, and a save mid-way cannot keep it at 0.
@@ -176,12 +179,12 @@ struct ExploreView: View {
                                     mode: item.mode, distance: item.distance,
                                     anchors: item.isVisit || endpoints.isEmpty ? [item.center] : endpoints, samples: samples)
             }
-            let timeline = ExploreStats.timeline(tracks, localities: localities, calendar: calendar)
+            let timeline = ExploreStats.timeline(tracks, localities: localities, regions: regions, calendar: calendar)
             guard !Task.isCancelled else { return nil }
             let homeNames = ["home", "自宅", "家"]
             let home = background.allPlaces().first { homeNames.contains($0.name.lowercased()) }?.center
             let snapshot = TimelineCache(store: request.store, revision: request.revision, calendar: calendar,
-                                         localities: localities, timeline: timeline, home: home)
+                                         localities: localities, regions: regions, timeline: timeline, home: home)
             let report = ExploreStats.report(cells: cells, firstSeen: dates, localities: localities,
                                              estimates: areas, regions: regions, timeline: timeline,
                                              home: home, now: now, calendar: calendar)
@@ -197,8 +200,9 @@ struct ExploreView: View {
     /// Whether a trip summary still holds: same store, calendar and districts, and either nothing was saved since
     /// or it is under two minutes old.
     private func usable(_ cache: TimelineCache, for request: Request, calendar: Calendar,
-                        localities: [UInt64: String], now: Date) -> Bool {
-        guard cache.store == request.store, cache.calendar == calendar, cache.localities == localities else { return false }
+                        localities: [UInt64: String], regions: [UInt64: ExploreRegion], now: Date) -> Bool {
+        guard cache.store == request.store, cache.calendar == calendar, cache.localities == localities,
+              cache.regions == regions else { return false }
         let recent: Bool = now.timeIntervalSince(cache.builtAt) < 120
         return cache.revision == request.revision || recent
     }

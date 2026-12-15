@@ -121,14 +121,21 @@ struct StatGrid: View {
     }
 }
 
+/// Stat-cell formats, as functions to pass around. Each is `Format`'s (shared with the engine), so a distance or a
+/// speed reads the same in the list, the detail, Insights and Explore, and a broken number shows "—" instead of
+/// trapping.
 enum Fmt {
-    static func km(_ meters: Double) -> String { String(format: "%.2f km", meters / 1_000) }
-    static func kmh(_ mps: Double) -> String { String(format: "%.1f km/h", max(0, mps) * 3.6) }
-    static func meters(_ m: Double) -> String { "\(Int(m.rounded())) m" }
-    static func integer(_ v: Double) -> String { "\(Int(v.rounded()))" }
-    static func bpm(_ v: Double) -> String { "\(Int(v.rounded())) bpm" }
-    static func kcal(_ v: Double) -> String { "\(Int(v.rounded())) kcal" }
+    static func km(_ meters: Double) -> String { Format.distance(meters) }
+    static func kmh(_ mps: Double) -> String { Format.speedKmh(mps) }
+    static func meters(_ m: Double) -> String { Format.elevation(m) }
+    static func integer(_ v: Double) -> String { Format.count(v) }
+    static func bpm(_ v: Double) -> String { unit(Format.count(v), "bpm") }
+    static func kcal(_ v: Double) -> String { unit(Format.count(v), "kcal") }
     static func minutes(_ seconds: Double) -> String { Format.duration(seconds) }
+
+    private static func unit(_ value: String, _ unit: String) -> String {
+        value == Format.missing ? value : "\(value) \(unit)"
+    }
 }
 
 /// A short dashed rule, the legend for a route stretch estimated across a silence (drawn dashed on the map).

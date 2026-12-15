@@ -26,9 +26,11 @@ struct SheetMetrics {
 /// A three-detent draggable sheet (peek, half, full) drawn in the instrument style: solid #0A0A0C, a faint lit top
 /// edge, no shadow. Below full height its content does not scroll and every drag moves the sheet; at full height it
 /// covers the whole screen (status bar included, with square corners), the content scrolls and the header still
-/// drags it down.
+/// drags it down. With `contentScrolls` (an open visit or trip) the content scrolls at every height and only the
+/// header moves the sheet.
 struct ContourSheet<Header: View, Content: View>: View {
     @Binding var detent: SheetDetent
+    var contentScrolls = false
     @ViewBuilder let header: () -> Header
     @ViewBuilder let content: (_ isFull: Bool) -> Content
     @State private var drag: CGFloat = 0
@@ -68,7 +70,7 @@ struct ContourSheet<Header: View, Content: View>: View {
                     .safeAreaPadding(.bottom, bottom)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .clipped()
-                    .gesture(dragGesture(metrics), including: detent == .full ? .subviews : .all)
+                    .gesture(dragGesture(metrics), including: detent == .full || contentScrolls ? .subviews : .all)
             }
             .frame(width: geo.size.width, height: height + bottom, alignment: .top)
             // Solid: the sheet is the same #0A0A0C over any map, so cards on it always read the same.

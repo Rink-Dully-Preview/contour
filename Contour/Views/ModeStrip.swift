@@ -9,6 +9,9 @@ struct ModeStrip: View {
     @Environment(AppModel.self) private var model
     @State private var picks = 0
 
+    /// How far the parent insets its content: the row runs to the sheet's edges and starts at the same inset.
+    var inset: CGFloat = 18
+
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
@@ -17,10 +20,23 @@ struct ModeStrip: View {
                 }
                 otherMenu
             }
+            .padding(.horizontal, inset)
         }
         .scrollIndicators(.hidden)
-        .scrollClipDisabled()
+        .mask { edgeFade }
+        .padding(.horizontal, -inset)
         .sensoryFeedback(.selection, trigger: picks)
+    }
+
+    /// Chips fade out at the sheet's edges instead of being cut off there, which also says the row scrolls.
+    private var edgeFade: some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: inset)
+            Rectangle().fill(Color.black)
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 72)
+        }
     }
 
     private func chip(_ mode: TransportMode) -> some View {
@@ -67,39 +83,23 @@ struct ModeStrip: View {
 
     private func pick(_ mode: TransportMode) {
         let change = model.editor.setMode(item, mode)
-        withAnimation(Theme.spring) { ui.modeUndo = change }
+        withAnimation(Theme.spring) {
+            ui.editUndo = nil
+            ui.modeUndo = change
+        }
         picks += 1
     }
 }
 
-/// "Changed to Cycle · Undo": a glass pill over the bottom of the screen after a mode change.
+/// "Changed to Cycle · Undo": the undo bar after a mode change, with the new mode's glyph.
 struct ModeUndoToast: View {
     let change: ModeChange
     let onUndo: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        UndoToast(message: message, onUndo: onUndo) {
             ModeGlyph(mode: change.to, size: 24)
-            Text(message)
-                .font(Theme.sans(14, .semibold))
-                .foregroundStyle(Theme.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text("·").font(Theme.sans(14, .semibold)).foregroundStyle(Theme.tertiary)
-            Button(action: onUndo) {
-                Text("Undo")
-                    .font(Theme.sans(14, .bold))
-                    .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: Theme.minTap)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressScale())
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 12)
-        .frame(minHeight: 44)
-        .glassCapsule()
     }
 
     private var message: String {

@@ -20,11 +20,11 @@ struct ProfileChartView: View {
         let step = max(1, n / 320)
         var out: [Point] = []
         for i in stride(from: 0, to: n, by: step) {
-            out.append(Point(id: i, km: geometry.cumulative[i] / 1_000, elevation: geometry.displayAltitudes[i],
+            out.append(Point(id: i, km: geometry.distanceAlong(i) / 1_000, elevation: geometry.displayAltitudes[i],
                              speed: geometry.displaySpeeds[i] * 3.6))
         }
         if let last = out.last, last.id != n - 1, n > 0 {
-            out.append(Point(id: n - 1, km: geometry.cumulative[n - 1] / 1_000,
+            out.append(Point(id: n - 1, km: geometry.distanceAlong(n - 1) / 1_000,
                              elevation: geometry.displayAltitudes[n - 1], speed: geometry.displaySpeeds[n - 1] * 3.6))
         }
         return out
@@ -73,12 +73,12 @@ struct ProfileChartView: View {
             if let i = ui.scrubIndex, geometry.points.indices.contains(i) {
                 reading("Elevation", Fmt.meters(geometry.displayAltitudes[i]))
                 reading("Speed", Fmt.kmh(geometry.displaySpeeds[i]))
-                reading("Distance", Fmt.km(geometry.cumulative[i]))
+                reading("Distance", Fmt.km(geometry.distanceAlong(i)))
                 reading("At", Theme.clock(geometry.times[i]))
             } else {
                 reading("Highest", Fmt.meters(geometry.displayAltitudes.max() ?? 0))
                 reading("Average", Fmt.kmh(averageSpeed))
-                reading("Distance", Fmt.km(geometry.length))
+                reading("Distance", Fmt.km(geometry.reportedDistance))
                 reading("Duration", Format.duration(duration))
             }
         }
@@ -89,7 +89,8 @@ struct ProfileChartView: View {
         return last.timeIntervalSince(first)
     }
 
-    private var averageSpeed: Double { duration > 0 ? geometry.length / duration : 0 }
+    /// On the trip's own distance, like the summary line and the stat grid.
+    private var averageSpeed: Double { duration > 0 ? geometry.reportedDistance / duration : 0 }
 
     private func reading(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -105,7 +106,7 @@ struct ProfileChartView: View {
     private func summary(_ points: [Point]) -> String {
         let values = points.map(value)
         guard let lo = values.min(), let hi = values.max() else { return "No data" }
-        return "\(ui.profileMetric.title) from \(Int(lo.rounded())) to \(Int(hi.rounded())) \(unit) over \(Fmt.km(geometry.length))"
+        return "\(ui.profileMetric.title) from \(Int(lo.rounded())) to \(Int(hi.rounded())) \(unit) over \(Fmt.km(geometry.reportedDistance))"
     }
 
     private func chart(_ pts: [Point], domain: ClosedRange<Double>) -> some View {
@@ -154,7 +155,10 @@ struct ProfileChartView: View {
                                 guard let plot = proxy.plotFrame else { return }
                                 let x = drag.location.x - geo[plot].origin.x
                                 guard let km: Double = proxy.value(atX: x) else { return }
-                                let target = min(max(0, km * 1_000), geometry.length)
+                                // The axis is on the trip's own scale (`reportedDistance`); the index search is on
+                                // the drawn line's.
+                                let scale = geometry.reportedDistance > 0 ? geometry.length / geometry.reportedDistance : 1
+                                let target = min(max(0, km * 1_000 * scale), geometry.length)
                                 ui.scrub(to: geometry.index(atDistance: target), in: geometry)
                             }
                     )
