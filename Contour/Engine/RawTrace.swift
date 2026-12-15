@@ -227,10 +227,13 @@ enum TraceReplay {
         asRecorder ? simulateRecorder(trace.samples, context: context) : TimelineSegmenter.segment(trace.samples, context: context)
     }
 
-    /// The live recorder, step by step, without SwiftData.
+    /// The live recorder, step by step, without SwiftData. Like the recorder, it keeps the decoder's work
+    /// between passes (`ModeDecoder.Cache`) unless `reuse` is off.
     static func simulateRecorder(_ input: [GeoSample], context: ClassifierContext = ClassifierContext(),
                                  every: TimeInterval = 45, closeAfter: TimeInterval = 600,
-                                 config: SegmenterConfig = SegmenterConfig()) -> [SegmentDraft] {
+                                 config: SegmenterConfig = SegmenterConfig(), reuse: Bool = true) -> [SegmentDraft] {
+        var context = context
+        context.decoderCache = reuse ? ModeDecoder.Cache() : nil
         // Like the recorder, which never stores a second fix with the same timestamp.
         var samples: [GeoSample] = []
         for s in input.sorted(by: { $0.timestamp < $1.timestamp })

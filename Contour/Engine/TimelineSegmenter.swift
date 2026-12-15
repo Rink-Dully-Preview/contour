@@ -587,6 +587,13 @@ enum TimelineSegmenter {
 
     static func tripDrafts(_ samples: [GeoSample], context: ClassifierContext) -> [SegmentDraft] {
         guard !samples.isEmpty else { return [] }
+        if let cached = context.decoderCache?.drafts(for: samples) { return cached }
+        let drafts = decodedTrips(samples, context: context)
+        context.decoderCache?.store(drafts: drafts, for: samples)
+        return drafts
+    }
+
+    private static func decodedTrips(_ samples: [GeoSample], context: ClassifierContext) -> [SegmentDraft] {
         let skiSegments = SkiAnalyzer.segment(samples)
         if SkiAnalyzer.looksLikeSkiing(skiSegments) {
             return skiLegs(samples, skiSegments)
