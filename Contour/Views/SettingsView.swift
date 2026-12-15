@@ -93,6 +93,12 @@ struct SettingsView: View {
                     .buttonStyle(.bordered)
                 }
             }
+            if model.reducedAccuracy && model.location.isAuthorized {
+                Button("Recording paused · Enable Precise Location") { openSystemSettings() }
+            }
+            if model.authorization == .authorizedWhenInUse {
+                Button("Allow Always in Settings to resume after iOS closes Contour") { openSystemSettings() }
+            }
             row("Motion & fitness", motionText)
             HStack {
                 Text("Photos")
@@ -117,7 +123,7 @@ struct SettingsView: View {
         } header: {
             label("Data sources")
         } footer: {
-            Text("Everything stays on this iPhone. Contour has no account and no server.")
+            Text("Your timeline is stored on this iPhone. Apple Maps and Apple’s geocoder receive coordinates to name places. Exports go wherever you send them.")
         }
     }
 
@@ -150,7 +156,7 @@ struct SettingsView: View {
         } header: {
             label("Place names")
         } footer: {
-            Text("Apple Maps names your stops for free. Add your own Google Places key only if you want Google's names; it is kept in the Keychain and sent only to Google.")
+            Text("Adding a key sends stop coordinates to Google Places for naming. Your key is stored in the Keychain.")
         }
     }
 

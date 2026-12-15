@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import SwiftData
 import SwiftUI
+import UIKit
 import os
 
 /// Owns the store and wires the sensors to the timeline. One per app.
@@ -23,6 +24,8 @@ final class AppModel {
     /// The newest filtered fix, for "distance from here" (nil until a fix arrives while recording).
     private(set) var lastFix: GeoPoint?
     var authorization: CLAuthorizationStatus = .notDetermined
+    private(set) var reducedAccuracy = false
+    @ObservationIgnored private var requestedPrecision = false
     var photosAuthorized = PhotoMatcher.isAuthorized
     var healthConnected = UserDefaults.standard.bool(forKey: AppSettings.healthRequested)
     private(set) var trackingEnabled: Bool
@@ -92,7 +95,7 @@ final class AppModel {
     private func wire() {
         location.onLocations = { [weak self] locations in self?.handle(locations) }
         location.onVisit = { [weak self] visit in self?.recorder.ingest(visit: visit) }
-        location.onAuthorizationChange = { [weak self] status in self?.authorization = status }
+        location.onAuthorizationChange = { [weak self] _ in self?.updatePermission() }
         location.onPowerStateChange = { [weak self] state in self?.live.powerState = state }
         location.isNearTransit = { [weak self] point in
             self?.classifierContext().nearStation(point, within: 250) ?? false
@@ -157,8 +160,28 @@ final class AppModel {
     private func startSensors() {
         guard storageError == nil else { return }
         location.start()
-        motion.start()
-        live.isTracking = true
+        updatePermission()
+    }
+
+    private func updatePermission() {
+        authorization = location.authorization
+        reducedAccuracy = location.reducedAccuracy
+        guard storageError == nil, !isDemo else { return }
+        if location.isRunning { motion.start() } else { motion.stop() }
+        if live.isTracking != location.isRunning {
+            live.isTracking = location.isRunning
+            publishWidget()
+        }
+        guard trackingEnabled, location.isAuthorized, UIApplication.shared.applicationState == .active else { return }
+        if reducedAccuracy {
+            if !requestedPrecision {
+                requestedPrecision = true
+                location.requestPrecision()
+            }
+        } else if authorization == .authorizedWhenInUse && !UserDefaults.standard.bool(forKey: "ContourAskedAlways") {
+            UserDefaults.standard.set(true, forKey: "ContourAskedAlways")
+            location.requestAuthorization()
+        }
     }
 
     private func stopSensors() {
@@ -186,6 +209,7 @@ final class AppModel {
         photosAuthorized = PhotoMatcher.isAuthorized
         if !isDemo {
             location.resume()
+            updatePermission()
             recorder.processTail()
             Task { await fog.resolveLocalities() }
             Task { await retryNaming() }
@@ -206,6 +230,7 @@ final class AppModel {
         guard storageError == nil else { return }
         guard !isDemo else { return }
         location.resume()
+        updatePermission()
         recorder.flushExplored()
         recorder.processTail()
         exporter.runScheduledExportIfDue()
