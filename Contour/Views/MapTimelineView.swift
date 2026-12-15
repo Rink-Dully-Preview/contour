@@ -256,7 +256,7 @@ struct DayScene: View {
             if let visit = visits.first(where: { $0.photoIDs.isEmpty && ($0.place?.visitCount ?? 0) > 1 }) ?? visits.first {
                 ui.expand(visit, skiDay: false)
             }
-        case "settings", "developer":
+        case "settings", "settingsend", "developer":
             ui.showSettings = true
         case "photo":
             if let visit = items.first(where: { !$0.photoIDs.isEmpty }) {

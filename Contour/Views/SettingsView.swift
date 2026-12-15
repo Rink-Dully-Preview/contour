@@ -53,6 +53,8 @@ struct SettingsView: View {
                 }
             }
             .settingsPage("Settings")
+            // The "settingsend" screenshot shows the export, timeline and developer rows.
+            .defaultScrollAnchor(model.launchScreen == "settingsend" ? .bottom : .top)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button { dismiss() } label: {
@@ -502,20 +504,42 @@ private struct ImportProgressRow: View {
 }
 
 extension View {
-    /// The navigation bar of a settings page: the sheet colour, the title in Red Hat Display, and a back button
-    /// that is only a chevron (no system-font title).
-    func settingsPage(_ title: String) -> some View {
-        self
+    /// The navigation bar of a settings page: the sheet colour and the title in Red Hat Display. A pushed page gets
+    /// its own "‹ Settings" back button in Red Hat (the system one would set its title in SF Pro).
+    func settingsPage(_ title: String, back: String? = nil) -> some View {
+        modifier(SettingsPageBar(title: title, back: back))
+    }
+}
+
+private struct SettingsPageBar: ViewModifier {
+    let title: String
+    let back: String?
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(back != nil)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Text(title).font(Theme.display(17, .semibold)).foregroundStyle(Theme.primary)
                 }
+                if let back {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { dismiss() } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold))
+                                Text(back).font(Theme.sans(16, .medium))
+                            }
+                            .foregroundStyle(Theme.accent)
+                        }
+                        .accessibilityLabel("Back to \(back)")
+                    }
+                }
             }
             .toolbarBackground(Theme.sheet, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarRole(.editor)
     }
 }
 

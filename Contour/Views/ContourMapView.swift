@@ -46,16 +46,23 @@ struct ContourMapView: View {
     /// are named, the rest once the map is close.
     private var placePins: [Place] { ui.tab == .places ? Array(places.prefix(40)) : [] }
 
-    /// Which pins carry their name: the busiest six (all when close up), and never two whose labels would
-    /// collide (within about 6% of the visible height of each other).
-    private var namedPins: Set<UUID> {
-        let span = ui.visibleRegion?.span.latitudeDelta ?? 0.05
-        let gap = max(80, span * Geo.metersPerDegreeLatitude * 0.06)
-        var named: [Place] = []
-        for place in placePins where named.count < (showsVisitNames ? 40 : 6) {
-            if named.allSatisfy({ Geo.distance($0.center, place.center) > gap }) { named.append(place) }
+    /// Which pins carry their name, worked out on screen: the busiest first (six, or all when close up), and a name
+    /// only where its label, kept inside the map's edges, covers no other pin and no name already shown.
+    private func namedPins(_ proxy: MapProxy) -> Set<UUID> {
+        let width = ui.screenSize.width
+        let points = placePins.compactMap { place in proxy.convert(place.coordinate, to: .local).map { (place, $0) } }
+        let glyphs = points.map { PlacePin.glyphRect(at: $0.1) }
+        var taken: [CGRect] = []
+        var named: Set<UUID> = []
+        for (index, (place, point)) in points.enumerated() where named.count < (showsVisitNames ? 40 : 6) {
+            let label = PlacePin.labelRect(for: place.name, at: point, screenWidth: width)
+            let covers = glyphs.indices.contains { $0 != index && glyphs[$0].intersects(label) }
+            if !covers && !taken.contains(where: { $0.intersects(label) }) {
+                taken.append(label)
+                named.insert(place.id)
+            }
         }
-        return Set(named.map(\.id))
+        return named
     }
     /// Names beside every dot once the map is close enough to read them (the selected one is always named).
     private var showsVisitNames: Bool { (ui.visibleRegion?.span.latitudeDelta ?? 1) < 0.012 }
@@ -83,7 +90,7 @@ struct ContourMapView: View {
                         selectedRoute(for: layer.item)
                     }
                 }
-                let named = namedPins
+                let named = namedPins(proxy)
                 ForEach(placePins) { place in
                     Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
                         PlacePin(place: place, showsName: named.contains(place.id),
@@ -421,10 +428,35 @@ struct PlacePin: View {
 
     private var labelShift: CGFloat {
         guard let x = screenX, labelWidth > 0, screenWidth > 0 else { return 0 }
-        let margin: CGFloat = 10, half = labelWidth / 2
+        return Self.shift(x: x, width: labelWidth, screenWidth: screenWidth)
+    }
+
+    /// How far a label centred at `x` slides to stay 10 pt inside the map.
+    static func shift(x: CGFloat, width: CGFloat, screenWidth: CGFloat) -> CGFloat {
+        let margin: CGFloat = 10, half = width / 2
         if x - half < margin { return margin - (x - half) }
         if x + half > screenWidth - margin { return screenWidth - margin - (x + half) }
         return 0
+    }
+
+    /// A long name cut at a word, so one label can't span the map: "Tokyo Metropolitan…".
+    static func shortName(_ name: String) -> String {
+        guard name.count > 24 else { return name }
+        let head = String(name.prefix(24))
+        let cut = head.lastIndex(of: " ").map { String(head[..<$0]) } ?? head
+        return cut + "…"
+    }
+
+    /// The pin's glyph and its label on screen, for the map's collision check. The pin is centred on its place
+    /// (glyph 24 pt, 3 pt gap, label about 18 pt); label widths are estimated from the name's length.
+    static func glyphRect(at p: CGPoint) -> CGRect {
+        CGRect(x: p.x - 14, y: p.y - 24.5, width: 28, height: 28)
+    }
+
+    static func labelRect(for name: String, at p: CGPoint, screenWidth: CGFloat) -> CGRect {
+        let width = CGFloat(shortName(name).count) * 6.6 + 12
+        let x = p.x - width / 2 + shift(x: p.x, width: width, screenWidth: screenWidth)
+        return CGRect(x: x - 2, y: p.y + 3, width: width + 4, height: 22)
     }
 
     var body: some View {
@@ -435,7 +467,7 @@ struct PlacePin: View {
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(Color.black))
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
-            Text(place.name)
+            Text(Self.shortName(place.name))
                 .font(AppFont.fixed(.text, size: 11, weight: .semibold, tabular: false))
                 .foregroundStyle(Color.white)
                 .lineLimit(1)

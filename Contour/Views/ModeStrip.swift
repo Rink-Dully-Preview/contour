@@ -35,7 +35,7 @@ struct ModeStrip: View {
                 .frame(width: inset)
             Rectangle().fill(Color.black)
             LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: 44)
+                .frame(width: 72)
         }
     }
 

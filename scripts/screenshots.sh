@@ -83,6 +83,7 @@ capture visit 3
 capture tripfull 4
 capture paused 3
 capture settings 3
+capture settingsend 3
 capture developer 3
 capture storage 2
 

@@ -35,7 +35,7 @@ struct DeveloperSettingsView: View {
             replay
             naming
         }
-        .settingsPage("Developer")
+        .settingsPage("Developer", back: "Settings")
         .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let url = shareURL { ActivityView(items: [url]) }
         }
@@ -256,7 +256,7 @@ struct NamingLogView: View {
                 }
             }
         }
-        .settingsPage("Naming log")
+        .settingsPage("Naming log", back: "Developer")
     }
 }
 
@@ -290,7 +290,7 @@ struct LearnedRoutesView: View {
                 }
             }
         }
-        .settingsPage("Learned routes")
+        .settingsPage("Learned routes", back: "Settings")
     }
 }
 
