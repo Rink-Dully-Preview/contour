@@ -34,8 +34,8 @@ struct OpenModeChoice: Codable, Equatable {
 struct TimelineEditor {
     let context: ModelContext
     let learner: PlaceLearner
-    /// Where mode corrections are remembered (issue #4); nil in previews and tests.
-    var routes: RouteMemoryStore? = nil
+    /// Where mode corrections are remembered (issue #4).
+    let routes: RouteMemoryStore
 
     /// Sets a trip's mode and remembers it for the same route. Picking the mode it already has confirms it
     /// (the "?" goes and the route is remembered). Returns the change for undo.
@@ -49,7 +49,7 @@ struct TimelineEditor {
         item.mode = mode
         if mode != .lift { item.detail = nil }
         if !mode.isTransit { item.routeName = nil }
-        let learned = mode == .unknown ? nil : routes?.learn(from: item, mode: mode)
+        let learned = mode == .unknown ? nil : routes.learn(from: item, mode: mode)
         if item.isClosed {
             markEdited(item)
         } else {
@@ -78,7 +78,7 @@ struct TimelineEditor {
             let start = min(change.start, item.startDate), end = max(change.end, item.endDate)
             Self.choices = Self.choices.filter { $0.at < start || $0.at > end } + change.previousChoices
         }
-        if let previous = change.previousRoutes { routes?.restore(previous) }
+        if let previous = change.previousRoutes { routes.restore(previous) }
         save()
     }
 

@@ -106,19 +106,6 @@ final class FogStore {
         return true
     }
 
-    /// Cleared rectangles inside a region, merged at a zoom that suits the region's size.
-    func clearedRectangles(in bounds: GeoBounds) -> [GeoBounds] {
-        let span = bounds.maxLongitude - bounds.minLongitude
-        let zoom = FogGrid.renderZoom(forLongitudeSpan: span)
-        let nw = FogGrid.tile(for: GeoPoint(bounds.maxLatitude, bounds.minLongitude))
-        let se = FogGrid.tile(for: GeoPoint(bounds.minLatitude, bounds.maxLongitude))
-        let visible = cells.filter { k in
-            let c = FogGrid.coordinates(of: k)
-            return c.x >= nw.x && c.x <= se.x && c.y >= nw.y && c.y <= se.y
-        }
-        return FogGrid.rectangles(for: FogGrid.aggregate(visible, toZoom: zoom), zoom: zoom)
-    }
-
     // MARK: Districts
 
     func setLocality(_ name: String, forTileOf point: GeoPoint) {

@@ -3,7 +3,6 @@ import XCTest
 @testable import ContourCore
 
 final class GoogleTimelineTests: XCTestCase {
-    private let tokyo = TimeZone(identifier: "Asia/Tokyo")!
     private let shibuya = GeoPoint(35.6581, 139.7017)
     private let shinjuku = GeoPoint(35.6909, 139.7003)
     private let base = Date(timeIntervalSince1970: 1_735_689_600)
@@ -12,7 +11,7 @@ final class GoogleTimelineTests: XCTestCase {
         let activity = GoogleTimelineData.Activity(start: base, end: base.addingTimeInterval(600),
                                                   startPoint: shibuya, endPoint: shinjuku)
         let input = GoogleTimelineData(activities: [activity], rawFixes: [sample(300, shinjuku)])
-        let trip = try XCTUnwrap(GoogleTimelineConverter.drafts(from: input, timeZone: tokyo).first?.draft)
+        let trip = try XCTUnwrap(GoogleTimelineConverter.drafts(from: input).first?.draft)
         XCTAssertEqual(trip.samples.map(\.point), [shibuya, shinjuku])
         XCTAssertGreaterThan(trip.stats.distance, 3_000)
         XCTAssertTrue(trip.hasEstimatedSegments)
@@ -23,7 +22,7 @@ final class GoogleTimelineTests: XCTestCase {
             let activity = GoogleTimelineData.Activity(start: base, end: base.addingTimeInterval(600),
                                                        startPoint: shibuya, distance: value)
             let data = GoogleTimelineData(activities: [activity])
-            let trip = try XCTUnwrap(GoogleTimelineConverter.drafts(from: data, timeZone: tokyo).first)
+            let trip = try XCTUnwrap(GoogleTimelineConverter.drafts(from: data).first)
             XCTAssertEqual(trip.draft.stats.distance, 0)
         }
     }
@@ -74,7 +73,7 @@ final class GoogleTimelineTests: XCTestCase {
         XCTAssertEqual(parsed.rawFixes.last?.course, -1)
         XCTAssertEqual(parsed.rawFixes.last?.motion, .automotive)
         XCTAssertEqual(parsed.rawFixes.last?.motionConfidence, 0.96)
-        let drafts = GoogleTimelineConverter.drafts(from: parsed, timeZone: tokyo)
+        let drafts = GoogleTimelineConverter.drafts(from: parsed)
         XCTAssertEqual(drafts.map(\.draft.kind), [.visit, .trip])
         XCTAssertEqual(drafts.last?.draft.samples, parsed.rawFixes)
         XCTAssertEqual(drafts.last?.draft.mode, .bus)
@@ -106,7 +105,7 @@ final class GoogleTimelineTests: XCTestCase {
         XCTAssertEqual(parsed.activities.first?.mode, .driving)
         XCTAssertEqual(parsed.activities.first?.rawType, "in passenger vehicle")
         XCTAssertEqual(parsed.activities.first?.endPoint, shinjuku)
-        let drafts = GoogleTimelineConverter.drafts(from: parsed, timeZone: tokyo)
+        let drafts = GoogleTimelineConverter.drafts(from: parsed)
         XCTAssertEqual(drafts.count, 2)
         XCTAssertEqual(drafts.last?.draft.samples.count, 3)
         XCTAssertEqual(drafts.last?.draft.samples.dropFirst().first?.timestamp, base.addingTimeInterval(1080))
@@ -182,7 +181,7 @@ final class GoogleTimelineTests: XCTestCase {
         XCTAssertEqual(parsed.activities.first?.transitLineColor, "009EE0")
         XCTAssertEqual(parsed.activities.first?.path.first?.accuracy, 8)
         XCTAssertNil(parsed.activities.last?.path.first?.time)
-        let drafts = GoogleTimelineConverter.drafts(from: parsed, timeZone: tokyo)
+        let drafts = GoogleTimelineConverter.drafts(from: parsed)
         XCTAssertEqual(drafts.map(\.draft.mode), [.unknown, .bus, .walking])
         XCTAssertEqual(drafts.first?.draft.radius, 50)
         XCTAssertEqual(drafts.first?.draft.confidence, 0.84)
@@ -246,7 +245,7 @@ final class GoogleTimelineTests: XCTestCase {
         XCTAssertEqual(merged.rawFixes.first?.speed, 1)
         XCTAssertEqual(merged.warningCount, 2)
 
-        let drafts = GoogleTimelineConverter.drafts(from: merged, timeZone: tokyo)
+        let drafts = GoogleTimelineConverter.drafts(from: merged)
         XCTAssertEqual(drafts.map(\.draft.kind), [.trip, .visit, .trip, .trip])
         XCTAssertEqual(drafts.map(\.draft.samples.count), [2, 0, 1, 1])
         XCTAssertEqual(drafts[1].name, "Shibuya Station")

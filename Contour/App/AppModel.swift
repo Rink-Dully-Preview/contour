@@ -369,9 +369,12 @@ final class AppModel {
         fog.save()
     }
 
+    /// At most this many lookups name an import's visits (each new place also claims the rest of its cluster).
+    static let importNamingLookups = 300
+
     /// Names visits that matched no known place, in the given order, one lookup at a time. Each new place also
     /// claims later visits in its cluster, so a few hundred lookups name most of an imported history.
-    func nameVisits(_ visits: [TimelineItem], limit: Int) async {
+    func nameVisits(_ visits: [TimelineItem]) async {
         guard storageError == nil, !isDemo else { return }
         let destination = context
         var lookups = 0
@@ -379,7 +382,7 @@ final class AppModel {
             guard context === destination else { return }
             guard current(item), item.place == nil else { continue }
             if learner.attach(item) != nil { continue }
-            guard lookups < limit else { break }
+            guard lookups < Self.importNamingLookups else { break }
             lookups += 1
             await name(item)
             guard destination === context else { return }
