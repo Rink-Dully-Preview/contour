@@ -123,13 +123,14 @@ final class TimelineRecorder {
         for date in [visit.arrivalDate, visit.departureDate]
         where date != .distantPast && date != .distantFuture && date > tailStart
             && abs(date.timeIntervalSinceNow) < 86_400 {
-            guard context.samples(from: date.addingTimeInterval(-120), to: date.addingTimeInterval(120)).isEmpty
+            guard context.sampleCount(from: date.addingTimeInterval(-120), to: date.addingTimeInterval(120)) == 0
             else { continue }
-            let altitude = context.samples(from: date.addingTimeInterval(-3_600), to: date).last?.altitude ?? 0
+            // AP-14: the altitude of the nearest fix in time, however far; with none it is unknown, not 0 m.
+            let altitude = context.nearestSample(to: date)?.geoSample
             let fix = GeoSample(timestamp: date, latitude: visit.coordinate.latitude,
-                                longitude: visit.coordinate.longitude, altitude: altitude,
-                                horizontalAccuracy: accuracy, verticalAccuracy: -1, speed: 0, course: -1,
-                                motion: .stationary, motionConfidence: 0.6)
+                                longitude: visit.coordinate.longitude, altitude: altitude?.altitude ?? 0,
+                                horizontalAccuracy: accuracy, verticalAccuracy: altitude?.verticalAccuracy ?? -1,
+                                speed: 0, course: -1, motion: .stationary, motionConfidence: 0.6)
             context.insert(LocationSample(fix))
         }
         flush()

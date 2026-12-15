@@ -44,7 +44,8 @@ struct ItemStats: Codable, Equatable, Sendable {
             s.maxSpeed = speeds.max() ?? 0
         }
 
-        let alts = samples.map(\.altitude)
+        // Fixes without a measured altitude (AP-14) would read as sea level: a phantom climb and "0 m".
+        let alts = samples.filter(\.hasAltitude).map(\.altitude)
         s.minAltitude = alts.min() ?? 0
         s.maxAltitude = alts.max() ?? 0
         let (gain, loss) = elevationChange(alts, threshold: 3)

@@ -59,6 +59,13 @@ struct GeoSample: Codable, Hashable, Sendable {
         latitude.isFinite && longitude.isFinite && abs(latitude) <= 90 && abs(longitude) <= 180
             && timestamp.timeIntervalSinceReferenceDate.isFinite
     }
+
+    /// Whether the altitude was measured. A fix with no vertical accuracy and an altitude of exactly 0 has none
+    /// (a `CLVisit` boundary with no fix to borrow from, like an import without altitude): it must not count as
+    /// sea level. A barometric altitude keeps counting even when GPS gave no vertical accuracy.
+    var hasAltitude: Bool {
+        altitude.isFinite && (verticalAccuracy >= 0 || altitude != 0)
+    }
 }
 
 struct GeoBounds: Equatable, Sendable {
