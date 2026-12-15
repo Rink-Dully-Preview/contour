@@ -190,10 +190,10 @@ final class TimelineRecorder {
         let latest = context.latestSample()
         func passKey(_ items: [TimelineItem]) -> PassKey? {
             guard let latest, count >= 0 else { return nil }
-            return PassKey(anchor: anchorItem.map(Self.key), anchorCenter: anchorItem?.center,
+            return PassKey(anchor: anchorItem.map { TimelineRecorder.key($0) }, anchorCenter: anchorItem?.center,
                            anchorRadius: anchorItem?.radius, anchorLeadOut: anchorItem?.leadOut,
                            tailStart: tailStart, sampleCount: count, newest: latest.timestamp,
-                           items: items.map(Self.key), classifier: classifier.decoderCache?.id)
+                           items: items.map { TimelineRecorder.key($0) }, classifier: classifier.decoderCache?.id)
         }
         if let settled, let latest, passKey(existing) == settled {
             publishLive(current: existing.last ?? anchorItem, newest: latest.geoSample)
