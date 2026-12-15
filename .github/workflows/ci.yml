@@ -63,8 +63,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build >device.log 2>&1 || status=$?
           awk '/error:|\*\* BUILD/ && ++n <= 100' device.log
           if [ "$status" -ne 0 ]; then exit "$status"; fi
+          app=build-device/Build/Products/Release-iphoneos/Contour.app
+          plutil -lint "$app/PrivacyInfo.xcprivacy" "$app/PlugIns/ContourWidgets.appex/PrivacyInfo.xcprivacy"
           mkdir -p ipa/Payload
-          cp -R build-device/Build/Products/Release-iphoneos/Contour.app ipa/Payload/
+          cp -R "$app" ipa/Payload/
           (cd ipa && zip -qry ../Contour.ipa Payload)
           ls -l Contour.ipa
       - name: Upload the iPhone install file
