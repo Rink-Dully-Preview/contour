@@ -38,6 +38,54 @@ final class SkiAnalyzerTests: XCTestCase {
         XCTAssertEqual(summary.topAltitude, 1_680, accuracy: 5)
     }
 
+    /// EF-10: imported fixes and filter restarts carry no speed (-1). Runs and lifts come from distance over
+    /// time instead, with every speed missing or only some.
+    func testSkiDayWithMissingSpeeds() {
+        let samples = SegmenterTests.filtered(DemoScenario.skiDay(on: TestSupport.demoDay, calendar: TestSupport.tokyo))
+        func without(_ drop: (Int) -> Bool) -> [GeoSample] {
+            samples.enumerated().map { i, s in
+                var s = s
+                if drop(i) { s.speed = -1 }
+                return s
+            }
+        }
+        let measured = SkiAnalyzer.segment(samples)
+        for (label, input) in [("none", without { _ in true }), ("mixed", without { $0 % 3 != 0 })] {
+            let segments = SkiAnalyzer.segment(input)
+            XCTAssertTrue(SkiAnalyzer.looksLikeSkiing(segments), label)
+            XCTAssertEqual(segments.filter { $0.kind == .run }.count, measured.filter { $0.kind == .run }.count, label)
+            XCTAssertEqual(segments.filter { $0.kind == .lift }.count, measured.filter { $0.kind == .lift }.count, label)
+            let top = segments.map(\.maxSpeed).max() ?? 0
+            XCTAssertGreaterThan(top, 10, label)
+            XCTAssertLessThan(top, 25, label)
+        }
+        // A fix with no trustworthy neighbour stays at 0, as an unknown speed always did.
+        var lonely = without { _ in true }
+        lonely[1].horizontalAccuracy = 80
+        XCTAssertEqual(SkiAnalyzer.speeds(Array(lonely.prefix(3)))[1], 0)
+    }
+
+    /// EF-14: one bad altitude in a level stretch is not a turn.
+    func testAltitudeSpikeIsNotATurn() {
+        let t0 = TestSupport.demoDay
+        let level = (0..<60).map { i in
+            GeoSample(timestamp: t0.addingTimeInterval(Double(i)), latitude: 36.70, longitude: 137.83 + Double(i) * 0.0001,
+                      altitude: 1_200, speed: 8)
+        }
+        var spiked = level
+        spiked[40].altitude += 700
+        XCTAssertEqual(SkiAnalyzer.turningPoints(SkiAnalyzer.smoothedAltitudes(spiked)),
+                       SkiAnalyzer.turningPoints(SkiAnalyzer.smoothedAltitudes(level)))
+        XCTAssertEqual(SkiAnalyzer.despiked(spiked)[40], 1_200)
+        // A real climb at lift speed is kept.
+        let climb = level.enumerated().map { i, s -> GeoSample in
+            var s = s
+            s.altitude = 1_200 + Double(i) * 4
+            return s
+        }
+        XCTAssertEqual(SkiAnalyzer.despiked(climb), climb.map(\.altitude))
+    }
+
     func testCityDayIsNotSkiing() {
         let raw = DemoScenario.cityDay(on: TestSupport.demoDay, calendar: TestSupport.tokyo)
         XCTAssertFalse(SkiAnalyzer.looksLikeSkiing(SkiAnalyzer.segment(SegmenterTests.filtered(raw))))
