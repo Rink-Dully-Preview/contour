@@ -37,6 +37,8 @@ struct MapTimelineView: View {
                     .presentationDetents([.large])
                     .presentationBackground(Theme.sheet)
             }
+            // Every Red Hat font follows the reader's text size (and is rebuilt when it changes).
+            .modifier(DynamicTypeRoot())
     }
 }
 
@@ -88,8 +90,10 @@ struct DayScene: View {
                         }
                         .zIndex(5)
                 }
-                if let photo = ui.expandedPhotoID {
-                    PhotoViewer(id: photo, ns: ns) {
+                if ui.expandedPhotoID != nil {
+                    let item = items.first { $0.photoIDs.contains(ui.expandedPhotoID ?? "") }
+                    PhotoViewer(ids: item?.photoIDs ?? [ui.expandedPhotoID ?? ""], current: $ui.expandedPhotoID,
+                                caption: photoCaption(item), ns: ns) {
                         withAnimation(Theme.spring) { ui.expandedPhotoID = nil }
                     }
                     .zIndex(10)
@@ -128,6 +132,13 @@ struct DayScene: View {
             // The day arrived after the first frame (demo days are written in the background): frame it.
             if wasEmpty && !isEmpty && ui.selectedID == nil { ui.frameDay(items) }
         }
+    }
+
+    /// "Yoyogi Park · 07:50", or "Demo photo · Yoyogi Park" for the bundled demo pictures.
+    private func photoCaption(_ item: TimelineItem?) -> String {
+        guard let item else { return "Photo" }
+        if ui.expandedPhotoID?.hasPrefix("demo:") == true { return "Demo photo · \(item.title)" }
+        return "\(item.title) · \(Theme.clock(item.startDate))"
     }
 
     /// Opens the item the place screen asked for (`ui.showOnTimeline`) once this day's items include it.
@@ -238,13 +249,11 @@ struct MapHUD: View {
             .padding(.top, 8)
             Spacer()
             VStack(spacing: 10) {
-                InstrumentButton(symbol: "cloud.fog", active: ui.showFog) {
-                    withAnimation(Theme.snap) { ui.showFog.toggle() }
-                }
-                InstrumentButton(symbol: "view.3d", active: ui.is3D) {
+                // The fog switch lives in Explore → Map layers, next to the explanation of what fog is.
+                InstrumentButton(symbol: "view.3d", active: ui.is3D, label: "3D map") {
                     ui.toggle3D(items: items, skiDay: isSkiDay)
                 }
-                InstrumentButton(symbol: "scope", active: false) {
+                InstrumentButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Show the whole day") {
                     ui.clearSelection(items: items)
                 }
                 // Appears only while the map is turned away from north (ski runs face down the slope).
@@ -264,95 +273,126 @@ struct LiveChip: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(live.isTracking && live.powerState != .sleeping ? Color.white : Theme.tertiary)
-                .frame(width: 5, height: 5)
+            if !isDemo {
+                Circle()
+                    .fill(live.isTracking && live.powerState != .sleeping ? Color.white : Theme.tertiary)
+                    .frame(width: 5, height: 5)
+            }
             Text(title)
-                .font(Theme.sans(11, .semibold))
+                .font(Theme.sans(12, .semibold))
                 .foregroundStyle(Theme.primary)
                 .lineLimit(1)
             if live.isTracking {
                 Ticker(value: live.speed * 3.6, format: { String(format: "%.1f km/h", $0) },
-                       font: Theme.num(10, .medium), color: Theme.secondary)
+                       font: Theme.num(12, .medium), color: Theme.secondary)
             } else if let detail {
                 Text(detail)
-                    .font(Theme.sans(11, .medium))
+                    .font(Theme.sans(12, .medium))
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 26)
+        .frame(minHeight: 28)
         .glassCapsule()
         .animation(Theme.snap, value: isLoading)
+        .accessibilityElement(children: .combine)
     }
 
     private var title: String {
-        if isDemo { return "Demo" }
+        if isDemo { return isLoading ? "Demo" : "Demo data" }
         guard live.isTracking else { return "Not recording" }
         if let mode = live.mode { return mode.liveTitle }
         return live.placeName ?? "Stationary"
     }
 
     private var detail: String? {
-        if isDemo { return isLoading ? "Building days…" : "Public landmarks" }
+        if isDemo { return isLoading ? "Building days…" : nil }
         return live.isTracking ? nil : "Paused"
     }
 }
 
-/// Date navigation, tabs and the live strip at the top of the sheet.
+/// The top of the sheet. On Timeline: the day (tap for the calendar), Today, the day arrows grouped at the trailing
+/// edge so they never move, and settings. On the other tabs: the tab's own title and settings, since the day
+/// controls nothing there. The tabs sit below, hidden while a visit or trip is open (its detail has its own back
+/// link), and today's live strip under them.
 struct SheetHeader: View {
     @Bindable var ui: TimelineUIState
     @Environment(AppModel.self) private var model
 
     private var isToday: Bool { Calendar.current.isDateInToday(ui.day) }
+    private var showsDay: Bool { ui.tab == .timeline }
+    private var showsTabs: Bool { ui.expandedID == nil || ui.tab != .timeline }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                Button { shift(-1) } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
-                        .frame(width: 30, height: 30)
-                }
-                .buttonStyle(.plain)
-                Button { ui.showCalendar = true } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(Theme.sans(20, .semibold)).foregroundStyle(Theme.primary)
-                        Text(subtitle).font(Theme.num(10, .medium)).foregroundStyle(Theme.tertiary)
-                    }
-                }
-                .buttonStyle(.plain)
-                Button { shift(1) } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
-                        .frame(width: 30, height: 30)
-                        .opacity(isToday ? 0.25 : 1)
-                }
-                .buttonStyle(.plain)
-                .disabled(isToday)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 4) {
+                if showsDay { dayTitle } else { tabTitle }
                 Spacer(minLength: 8)
-                if !isToday {
-                    TodayPill {
-                        withAnimation(Theme.spring) { ui.day = Calendar.current.startOfDay(for: Date()) }
-                    }
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                }
-                Button { ui.showSettings = true } label: {
-                    Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .semibold))
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Theme.surface))
-                }
-                .buttonStyle(PressScale())
+                if showsDay { dayControls }
+                RoundIconButton(symbol: "gearshape", label: "Settings") { ui.showSettings = true }
             }
+            .frame(minHeight: 48)
             .foregroundStyle(Theme.primary)
-            PillTabs(selection: $ui.tab, tabs: SheetTab.allCases) { $0.title }
-            if model.live.isTracking && isToday && ui.tab == .timeline {
+            if showsTabs {
+                PillTabs(selection: $ui.tab, tabs: SheetTab.allCases) { $0.title }
+                    .transition(.opacity)
+            }
+            if model.live.isTracking && isToday && ui.tab == .timeline && ui.expandedID == nil {
                 LiveStrip(live: model.live)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 6)
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.bottom, 4)
         .animation(Theme.spring, value: isToday)
+        .animation(Theme.spring, value: showsTabs)
         .sensoryFeedback(.selection, trigger: ui.day)
+    }
+
+    /// "Yesterday ⌄ / Sunday 13 December": a button that opens the calendar.
+    private var dayTitle: some View {
+        Button { ui.showCalendar = true } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(title).font(Theme.sans(22, .semibold)).foregroundStyle(Theme.primary)
+                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Theme.secondary)
+                }
+                Text(subtitle).font(Theme.num(13, .medium)).foregroundStyle(Theme.secondary)
+            }
+            .lineLimit(1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title), \(subtitle)")
+        .accessibilityHint("Opens the calendar")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var tabTitle: some View {
+        Text(ui.tab.title)
+            .font(Theme.sans(22, .semibold))
+            .foregroundStyle(Theme.primary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Today (only away from today), then previous and next day side by side at a fixed place.
+    private var dayControls: some View {
+        HStack(spacing: 0) {
+            if !isToday {
+                TodayPill {
+                    withAnimation(Theme.spring) { ui.day = Calendar.current.startOfDay(for: Date()) }
+                }
+                .padding(.trailing, 4)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+            RoundIconButton(symbol: "chevron.left", label: "Previous day", style: .plain) { shift(-1) }
+            RoundIconButton(symbol: "chevron.right", label: "Next day", style: .plain) { shift(1) }
+                .disabled(isToday)
+                .opacity(isToday ? 0.3 : 1)
+        }
     }
 
     private var title: String {
