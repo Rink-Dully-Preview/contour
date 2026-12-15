@@ -47,6 +47,7 @@ struct DayScene: View {
     @Bindable var ui: TimelineUIState
     let ns: Namespace.ID
     @Query private var items: [TimelineItem]
+    @Query(sort: \Place.visitCount, order: .reverse) private var places: [Place]
     @Environment(AppModel.self) private var model
     @State private var didSetUp = false
     @Namespace private var mapScope
@@ -124,6 +125,14 @@ struct DayScene: View {
             }
         }
         .onChange(of: items.map(\.id)) { _, _ in _ = expandPending() }
+        .onChange(of: ui.tab) { old, new in
+            // The Places tab shows the places on the map; leaving it brings the day back.
+            if new == .places {
+                ui.framePlaces(places.prefix(40).map(\.center))
+            } else if old == .places {
+                ui.frameDay(items)
+            }
+        }
         .onChange(of: ui.pendingExpandID) { _, _ in _ = expandPending() }
         .onChange(of: ui.showFog) { _, on in
             if model.launchScreen == nil { UserDefaults.standard.set(on, forKey: AppSettings.fogVisible) }

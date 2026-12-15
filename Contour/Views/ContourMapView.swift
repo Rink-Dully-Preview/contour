@@ -1,4 +1,5 @@
 import MapKit
+import SwiftData
 import SwiftUI
 
 /// The dark 3D map: routes coloured only by transport mode, solid visit dots, the scrub marker and the fog layer.
@@ -10,6 +11,7 @@ struct ContourMapView: View {
     let scope: Namespace.ID
     @Environment(AppModel.self) private var model
     @State private var fogSheets: [FogLayer.Sheet] = []
+    @Query(sort: \Place.visitCount, order: .reverse) private var places: [Place]
 
     /// Steps of the draw-in animation; each step is drawn as a new map element (see `selectedRoute`).
     private static let drawSteps = 36
@@ -37,7 +39,11 @@ struct ContourMapView: View {
 
     private var trips: [TimelineItem] { items.filter(\.isTrip) }
     /// Visits to the same place (or within 60 m of each other) share one dot, so a return trip does not stack two.
-    private var visitGroups: [VisitGroup] { VisitGroup.make(items.filter(\.isVisit)) }
+    private var visitGroups: [VisitGroup] {
+        ui.tab == .places ? [] : VisitGroup.make(items.filter(\.isVisit))
+    }
+    /// On the Places tab the map shows the places (the busiest 40) instead of the day's visits.
+    private var placePins: [Place] { ui.tab == .places ? Array(places.prefix(40)) : [] }
     /// Names beside every dot once the map is close enough to read them (the selected one is always named).
     private var showsVisitNames: Bool { (ui.visibleRegion?.span.latitudeDelta ?? 1) < 0.012 }
     private var selectedTrip: TimelineItem? { trips.first { $0.id == ui.selectedID } }
@@ -64,6 +70,12 @@ struct ContourMapView: View {
                         selectedRoute(for: layer.item)
                     }
                 }
+                ForEach(placePins) { place in
+                    Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
+                        PlacePin(place: place).onTapGesture { ui.showPlace(place) }
+                    }
+                }
+                .annotationTitles(.hidden)
                 ForEach(visitGroups) { group in
                     Annotation(group.title, coordinate: group.coordinate, anchor: .center) {
                         VisitPin(group: group, selectedID: ui.selectedID, showsName: showsVisitNames)
@@ -377,6 +389,36 @@ struct VisitPin: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(group.title)
         .accessibilityValue(group.visits.count > 1 ? "\(group.visits.count) visits" : "Visit")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// A learned place on the Places tab's map: its category glyph in a dark disc, named, with a 44 pt tap area.
+struct PlacePin: View {
+    let place: Place
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Image(systemName: place.listSymbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.black))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
+            Text(place.name)
+                .font(AppFont.fixed(.text, size: 11, weight: .semibold, tabular: false))
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.black.opacity(0.72)))
+        }
+        .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(place.name)
+        .accessibilityValue(place.visitCount == 1 ? "1 visit" : "\(place.visitCount) visits")
         .accessibilityAddTraits(.isButton)
     }
 }

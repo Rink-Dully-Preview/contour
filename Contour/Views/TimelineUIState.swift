@@ -397,6 +397,12 @@ final class TimelineUIState {
         move(to: cameraFitting(pts, altitudes: heights, pitch: is3D ? 35 : 0, heading: 0, minimumSpan: 600))
     }
 
+    /// Frames a set of places (the Places tab), flat enough to read their names.
+    func framePlaces(_ points: [GeoPoint]) {
+        guard !points.isEmpty else { return }
+        move(to: cameraFitting(points, pitch: is3D ? 25 : 0, heading: 0, minimumSpan: 900))
+    }
+
     /// Opens the place screen for a visit's place (does nothing for an unnamed visit without a place).
     func showPlace(_ place: Place?) {
         guard let place else { return }
