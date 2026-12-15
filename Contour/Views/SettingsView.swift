@@ -10,6 +10,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var googleKey = ""
+    @State private var confirmRebuild = false
+    @State private var rebuildMessage: String?
     @State private var hasGoogleKey = KeychainStore.googlePlacesKey != nil
     @State private var shareURLs: [URL] = []
     @State private var showShare = false
@@ -194,13 +196,25 @@ struct SettingsView: View {
         }
     }
 
+    private func rebuildDay() {
+        do {
+            let rebuilt = try model.editor.rebuild(day: ui.day, context: model.classifierContext())
+            rebuildMessage = rebuilt.isEmpty ? "No complete recordings to rebuild." : "Rebuilt \(rebuilt.count) items."
+            Task { await model.enrich(rebuilt) }
+        } catch {
+            rebuildMessage = "Could not rebuild the day. \(error.localizedDescription)"
+        }
+    }
+
     private var timeline: some View {
         Section {
-            Button("Rebuild this day") {
-                model.editor.rebuild(day: ui.day, context: model.classifierContext())
-                message = "Rebuilt \(ui.day.formatted(.dateTime.month(.abbreviated).day())). Edited items were kept."
-            }
-            .disabled(model.isDemo)
+            Button("Rebuild this day") { confirmRebuild = true }
+                .disabled(model.isDemo || model.importer.isRunning)
+                .confirmationDialog("Replace this day’s unedited recordings from their fixes?",
+                                    isPresented: $confirmRebuild, titleVisibility: .visible) {
+                    Button("Rebuild this day", role: .destructive) { rebuildDay() }
+                }
+            if let rebuildMessage { Text(rebuildMessage).font(Theme.num(11)).foregroundStyle(Theme.secondary) }
         } header: {
             label("Timeline")
         } footer: {

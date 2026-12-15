@@ -143,9 +143,10 @@ final class AppModel {
 
     private func startTimeline() {
         guard storageError == nil else { return }
-        if !isDemo {
+        if !isDemo && !UserDefaults.standard.bool(forKey: "ContourRepairedGhostsV2") {
             // Older builds could store 0 s / 0 m trips and split stays; fold them once, quietly.
             editor.repairGhosts(from: Date().addingTimeInterval(-60 * 86_400), to: Date())
+            UserDefaults.standard.set(true, forKey: "ContourRepairedGhostsV2")
         }
         if trackingEnabled && !isDemo { startSensors() }
         BackgroundRefresh.schedule()
@@ -308,7 +309,7 @@ final class AppModel {
                 if let b = item.sortedSamples.last?.point { await stations.prefetch(around: b) }
             }
             if PhotoMatcher.isAuthorized && item.photosFetchedAt == nil {
-                item.photoIDs = photos.assetIDs(for: item)
+                item.photoIDs = photos.sortedNewestFirst(Array(Set(item.photoIDs + photos.assetIDs(for: item))))
                 item.photosFetchedAt = Date()
             }
             if healthConnected && item.healthFetchedAt == nil {

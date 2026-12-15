@@ -233,6 +233,7 @@ struct NamingLogView: View {
 /// Settings → Learned routes: the corrections route memory keeps, and a way to forget a wrong one.
 struct LearnedRoutesSection: View {
     @Environment(AppModel.self) private var model
+    @State private var confirmForget = false
     @Query(sort: \LearnedRoute.lastUsed, order: .reverse) private var routes: [LearnedRoute]
 
     var body: some View {
@@ -260,7 +261,10 @@ struct LearnedRoutesSection: View {
                 for i in offsets { model.routes.forget(routes[i]) }
             }
             if !routes.isEmpty {
-                Button("Forget all learned routes", role: .destructive) { model.routes.forgetAll() }
+                Button("Forget all learned routes", role: .destructive) { confirmForget = true }
+                    .confirmationDialog("Forget all learned routes?", isPresented: $confirmForget, titleVisibility: .visible) {
+                        Button("Forget all routes", role: .destructive) { model.routes.forgetAll() }
+                    }
             }
         } header: {
             Text("Learned routes").font(Theme.sans(13, .semibold)).textCase(nil)

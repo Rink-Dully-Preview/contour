@@ -138,34 +138,76 @@ struct TimelineEditor {
         save()
     }
 
-    /// Re-segments a day from its samples, keeping hand-edited items exactly as they are.
-    func rebuild(day: Date, context classifier: ClassifierContext) {
-        let start = Calendar.current.startOfDay(for: day)
-        let end = start.addingTimeInterval(86_400)
-        let items = context.items(from: start, to: end)
-        let locked = items.filter(\.isUserEdited).sorted { $0.startDate < $1.startDate }
-        // Rebuild the stretches between locked items.
-        var bounds: [(Date, Date)] = []
-        var cursor = items.first.map { max(start, $0.startDate) } ?? start
-        for l in locked {
-            if l.startDate > cursor { bounds.append((cursor, l.startDate)) }
-            cursor = max(cursor, l.endDate)
-        }
-        let last = items.last.map { min(end, $0.endDate) } ?? end
-        if last > cursor { bounds.append((cursor, last)) }
-        for (a, b) in bounds {
-            for old in items where !old.isUserEdited && old.startDate >= a && old.endDate <= b {
-                for s in old.samples { s.item = nil }
-                if let place = old.place { place.visitCount = max(0, place.visitCount - 1) }
-                context.delete(old)
+    /// Only replace runs of complete, closed recordings. Never borrow fixes across a protected boundary.
+    func rebuild(day: Date, context classifier: ClassifierContext) throws -> [TimelineItem] {
+        guard let dayRange = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
+        let start = dayRange.start, end = dayRange.end
+        let rows = try context.fetch(FetchDescriptor<TimelineItem>(
+            predicate: #Predicate { $0.endDate >= start && $0.startDate < end },
+            sortBy: [SortDescriptor(\.startDate)]))
+        var runs: [[TimelineItem]] = []
+        var run: [TimelineItem] = []
+        for item in rows {
+            if item.isClosed && !item.isUserEdited && item.importSource == nil &&
+                item.startDate >= start && item.endDate <= end && !item.samples.isEmpty &&
+                item.samples.allSatisfy({ $0.timestamp >= start && $0.timestamp < end }) {
+                run.append(item)
+            } else if !run.isEmpty {
+                runs.append(run)
+                run = []
             }
-            let samples = context.samples(from: a, to: b).filter { $0.item == nil || $0.item?.isUserEdited == false }
-            guard !samples.isEmpty else { continue }
-            let drafts = TimelineSegmenter.segment(samples.map(\.geoSample), context: classifier)
-            let created = TimelineWriter.insert(drafts, samples: samples, closed: true, into: context)
-            for v in created where v.isVisit { learner.attach(v) }
         }
-        save()
+        if !run.isEmpty { runs.append(run) }
+        // Persist recorder changes first. Nothing can interleave with this synchronous edit.
+        try context.save()
+        var rebuilt: [TimelineItem] = []
+        do {
+            for originals in runs {
+                let samples = originals.flatMap(\.samples).sorted { $0.timestamp < $1.timestamp }
+                var drafts = TimelineSegmenter.segment(samples.map(\.geoSample), context: classifier)
+                guard !drafts.isEmpty else { continue }
+                if drafts[0].kind == .trip, let lead = leadIn(for: originals[0]) ?? originals[0].leadIn {
+                    let first = drafts[0]
+                    drafts[0].leadIn = lead
+                    drafts[0].stats = ItemStats.compute(samples: first.samples, start: first.start, end: first.end,
+                                                       leadIn: lead, leadOut: first.leadOut)
+                }
+                let created = TimelineWriter.insert(drafts, samples: samples, closed: true, into: context)
+                guard samples.allSatisfy({ sample in created.contains { $0 === sample.item } }) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                let dates = PhotoMatcher().creationDates(for: originals.flatMap(\.photoIDs))
+                var affected = Set(originals.compactMap(\.place))
+                for old in originals {
+                    for id in old.photoIDs {
+                        let date = dates[id] ?? old.startDate
+                        let target = created.last(where: { $0.startDate <= date }) ?? created[0]
+                        if !target.photoIDs.contains(id) { target.photoIDs.append(id) }
+                    }
+                    // Health totals are valid only for the exact interval. Re-query changed spans after saving.
+                    if let same = created.first(where: { $0.startDate == old.startDate && $0.endDate == old.endDate }) {
+                        same.steps = old.steps
+                        same.activeEnergy = old.activeEnergy
+                        same.flightsClimbed = old.flightsClimbed
+                        same.heartRateAverage = old.heartRateAverage
+                        same.heartRateMax = old.heartRateMax
+                        same.healthFetchedAt = old.healthFetchedAt
+                    }
+                    old.place = nil
+                    context.delete(old)
+                }
+                for visit in created where visit.isVisit {
+                    if let place = learner.attach(visit) { affected.insert(place) }
+                }
+                for place in affected { learner.refreshTotals(place) }
+                rebuilt += created
+            }
+            try context.save()
+            return rebuilt
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     /// Folds stored ghost trips (under 30 s or 25 m, left by older builds) into the visit before them, and
@@ -177,11 +219,16 @@ struct TimelineEditor {
         var i = 1
         while i < items.count {
             let item = items[i], previous = items[i - 1]
-            let ghost = item.isTrip && !item.isUserEdited && previous.isVisit
+            guard item.isClosed, previous.isClosed, !item.isUserEdited, !previous.isUserEdited,
+                  item.importSource == nil, previous.importSource == nil,
+                  previous.isVisit, !item.samples.isEmpty, !previous.samples.isEmpty,
+                  abs(item.startDate.timeIntervalSince(previous.endDate)) <= 30 else {
+                i += 1
+                continue
+            }
+            let ghost = item.isTrip
                 && (item.duration < 30 || item.distance < 25)
-            let samePlace = item.isVisit && previous.isVisit && !item.isUserEdited
-                && ((item.place != nil && item.place?.id == previous.place?.id)
-                    || Geo.distance(item.center, previous.center) <= 120)
+            let samePlace = item.isVisit && item.place != nil && item.place?.id == previous.place?.id
             if ghost || samePlace {
                 absorb(item, into: previous)
                 items.remove(at: i)
