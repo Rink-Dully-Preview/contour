@@ -9,14 +9,14 @@ struct ExploreProgress: View {
         let fraction = report.tokyoFraction ?? district?.fraction
         InsightCard("Explored") {
             // The one place the fog is explained; everything else uses the same words ("squares", "cleared").
-            Text("Fog covers the map wherever you haven’t been. Each 60 m square you pass through is cleared.")
+            Text("Fog covers the map wherever you haven’t been. Each 60\u{00A0}m square you pass through is cleared.")
                 .font(Theme.sans(13)).foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .center, spacing: 12) {
                 headline(fraction: fraction, district: district)
                 Spacer(minLength: 4)
-                // A ring only when there is a share of somewhere to show.
-                if let fraction {
+                // A ring only when the share is big enough to read as one (a 0.4% arc is a dot).
+                if let fraction, fraction >= 0.02 {
                     ZStack {
                         Circle().stroke(Theme.fill, lineWidth: 6)
                         Circle().trim(from: 0, to: CGFloat(fraction))

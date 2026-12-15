@@ -42,7 +42,8 @@ struct ContourMapView: View {
     private var visitGroups: [VisitGroup] {
         ui.tab == .places ? [] : VisitGroup.make(items.filter(\.isVisit))
     }
-    /// On the Places tab the map shows the places (the busiest 40) instead of the day's visits.
+    /// On the Places tab the map shows the places (the busiest 40) instead of the day's visits; the busiest six
+    /// are named, the rest once the map is close.
     private var placePins: [Place] { ui.tab == .places ? Array(places.prefix(40)) : [] }
     /// Names beside every dot once the map is close enough to read them (the selected one is always named).
     private var showsVisitNames: Bool { (ui.visibleRegion?.span.latitudeDelta ?? 1) < 0.012 }
@@ -70,9 +71,10 @@ struct ContourMapView: View {
                         selectedRoute(for: layer.item)
                     }
                 }
-                ForEach(placePins) { place in
+                ForEach(Array(placePins.enumerated()), id: \.element.id) { index, place in
                     Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
-                        PlacePin(place: place).onTapGesture { ui.showPlace(place) }
+                        PlacePin(place: place, showsName: index < 6 || showsVisitNames)
+                            .onTapGesture { ui.showPlace(place) }
                     }
                 }
                 .annotationTitles(.hidden)
@@ -396,6 +398,7 @@ struct VisitPin: View {
 /// A learned place on the Places tab's map: its category glyph in a dark disc, named, with a 44 pt tap area.
 struct PlacePin: View {
     let place: Place
+    var showsName = true
 
     var body: some View {
         VStack(spacing: 3) {
@@ -413,6 +416,7 @@ struct PlacePin: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Color.black.opacity(0.72)))
+                .opacity(showsName ? 1 : 0)
         }
         .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
         .contentShape(Rectangle())

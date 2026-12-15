@@ -128,7 +128,9 @@ struct DayScene: View {
         .onChange(of: ui.tab) { old, new in
             // The Places tab shows the places on the map; leaving it brings the day back.
             if new == .places {
-                ui.framePlaces(places.prefix(40).map(\.center))
+                // The places around the busiest one: a ski trip far away must not zoom the map out to the country.
+                guard let home = places.first?.center else { return }
+                ui.framePlaces(places.prefix(40).map(\.center).filter { Geo.distance($0, home) < 30_000 })
             } else if old == .places {
                 ui.frameDay(items)
             }

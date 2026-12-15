@@ -47,7 +47,7 @@ enum TransportMode: String, Codable, CaseIterable, Identifiable, Sendable {
         case .cycling: return "bicycle"
         case .driving: return "car.fill"
         case .bus: return "bus.fill"
-        case .train: return "train.side.front.car"
+        case .train: return "tram.fill"
         case .subway: return "tram.fill.tunnel"
         case .airplane: return "airplane"
         case .skiing: return "figure.skiing.downhill"

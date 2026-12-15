@@ -58,10 +58,11 @@ struct TimelineTab: View {
         .sensoryFeedback(.selection, trigger: ui.selectedID)
     }
 
-    /// Where a trip went: the next visit's name.
+    /// Where a trip went: the visit right after it (the last leg of a journey names it, earlier legs don't
+    /// repeat it).
     private func destination(after index: Int) -> String? {
-        guard items[index].isTrip else { return nil }
-        return items.dropFirst(index + 1).first(where: \.isVisit)?.title
+        guard items[index].isTrip, index + 1 < items.count, items[index + 1].isVisit else { return nil }
+        return items[index + 1].title
     }
 }
 
