@@ -8,7 +8,6 @@ enum AppSettings {
     static let trackingEnabled = "contour.tracking.enabled"
     static let demoMode = "ContourDemo"
     static let screen = "ContourScreen"
-    /// Screenshot diagnostics: "flat" draws the ski day without 3D terrain.
     static let exportFrequency = "contour.export.frequency"
     static let exportBookmark = "contour.export.bookmark"
     static let lastExport = "contour.export.last"
@@ -21,16 +20,49 @@ enum AppSettings {
 /// nearest station to tell trains from cars.
 @MainActor
 final class TransitStationIndex {
-    private var tiles: [UInt64: [GeoPoint]] = [:]
+    private var tiles: [UInt64: [GeoPoint]] = [:] {
+        didSet { changed() }
+    }
     private var inFlight = Set<UInt64>()
-    var seeded: [GeoPoint] = []
+    var seeded: [GeoPoint] = [] {
+        didSet { changed() }
+    }
+    /// Goes up whenever the known stations change, so anything built from them knows to renew.
+    private(set) var revision = 0
+    /// Every known station in one list, made once per change (HY-23: not on every location fix).
+    private var flattened: [GeoPoint]?
+
+    private func changed() {
+        revision += 1
+        flattened = nil
+    }
+
+    private var stations: [GeoPoint] {
+        if let flattened { return flattened }
+        let all = seeded + tiles.values.flatMap { $0 }
+        flattened = all
+        return all
+    }
+
+    /// Metres to the nearest station MapKit found, nil when none is known.
+    func distance(to point: GeoPoint) -> Double? {
+        TransitStationIndex.nearest(stations, to: point)
+    }
+
+    private nonisolated static func nearest(_ stations: [GeoPoint], to point: GeoPoint) -> Double? {
+        var best: Double?
+        for station in stations {
+            let d = Geo.distance(station, point)
+            if best.map({ d < $0 }) ?? true { best = d }
+        }
+        return best
+    }
 
     /// A snapshot the pure classifier can use without touching the main actor.
-    func classifierContext(isMountainDay: Bool = false) -> ClassifierContext {
-        let stations = seeded + tiles.values.flatMap { $0 }
-        guard !stations.isEmpty else { return ClassifierContext(isMountainDay: isMountainDay) }
-        return ClassifierContext(stationDistance: { p in stations.map { Geo.distance($0, p) }.min() },
-                                 isMountainDay: isMountainDay)
+    func classifierContext() -> ClassifierContext {
+        let known = stations
+        guard !known.isEmpty else { return ClassifierContext() }
+        return ClassifierContext(stationDistance: { p in TransitStationIndex.nearest(known, to: p) })
     }
 
     func prefetch(around point: GeoPoint) async {

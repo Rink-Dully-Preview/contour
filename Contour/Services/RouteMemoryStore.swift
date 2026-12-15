@@ -5,7 +5,11 @@ import SwiftData
 @MainActor
 final class RouteMemoryStore {
     private let context: ModelContext
-    private var snapshot: RouteMemory?
+    private var snapshot: RouteMemory? {
+        didSet { if snapshot == nil { revision += 1 } }
+    }
+    /// Goes up whenever the remembered routes change, so a classifier context built from them knows to renew.
+    private(set) var revision = 0
 
     init(context: ModelContext) {
         self.context = context

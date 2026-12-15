@@ -72,6 +72,7 @@ final class AppModel {
             recorder = TimelineRecorder(context: store.mainContext, learner: learner)
             exporter = Exporter(context: store.mainContext)
             routes = RouteMemoryStore(context: store.mainContext)
+            contextSnapshot = nil
             configureRecorder()
             storeID = UUID()
             if demo { loadDemo() }
@@ -97,9 +98,7 @@ final class AppModel {
         location.onVisit = { [weak self] visit in self?.recorder.ingest(visit: visit) }
         location.onAuthorizationChange = { [weak self] _ in self?.updatePermission() }
         location.onPowerStateChange = { [weak self] state in self?.live.powerState = state }
-        location.isNearTransit = { [weak self] point in
-            self?.classifierContext().nearStation(point, within: 250) ?? false
-        }
+        location.isNearTransit = { [weak self] point in self?.isNearStation(point) ?? false }
         motion.onActivityChange = { [weak self] hint in
             guard let self else { return }
             self.location.motionChanged(hint, confidence: self.motion.confidence)
@@ -107,16 +106,53 @@ final class AppModel {
         authorization = location.authorization
     }
 
+    private struct ContextSnapshot {
+        let context: ClassifierContext
+        let stations: Int
+        let routes: Int
+        let built: Date
+        /// The recorder's own: its passes reuse what the last one decoded (EP-15).
+        let decoderCache = ModeDecoder.Cache()
+    }
+    @ObservationIgnored private var contextSnapshot: ContextSnapshot?
+
     /// What the classifier knows besides the fixes: MapKit stations seen so far, the bundled rail network
     /// (corridors, stations, line names) and the routes the person corrected.
-    func classifierContext(isMountainDay: Bool = false) -> ClassifierContext {
-        var context = stations.classifierContext(isMountainDay: isMountainDay)
+    ///
+    /// Built once and kept until the stations or the remembered routes change, or for an hour at most: the
+    /// routes' fade is measured from when it was built (their half-life is 180 days, so an hour is invisible).
+    func classifierContext() -> ClassifierContext {
+        snapshot().context
+    }
+
+    private func snapshot() -> ContextSnapshot {
+        let now = Date()
+        if let s = contextSnapshot, s.stations == stations.revision, s.routes == routes.revision,
+           now.timeIntervalSince(s.built) < 3_600 {
+            return s
+        }
+        var context = stations.classifierContext()
         context.transit = TransitNetwork.bundled
-        return context.with(memory: routes.memory())
+        context = context.with(memory: routes.memory(), now: now)
+        let s = ContextSnapshot(context: context, stations: stations.revision, routes: routes.revision, built: now)
+        contextSnapshot = s
+        return s
+    }
+
+    /// The power policy's question on every fix (HY-23): only the stations, from MapKit or the bundled network.
+    private func isNearStation(_ point: GeoPoint) -> Bool {
+        let meters = [stations.distance(to: point), TransitNetwork.bundled.stationDistance(point)].compactMap { $0 }
+        return meters.contains { $0 <= 250 }
     }
 
     private func configureRecorder() {
-        recorder.classifierContext = { [weak self] in self?.classifierContext() ?? ClassifierContext() }
+        recorder.classifierContext = { [weak self] in
+            guard let self else { return ClassifierContext() }
+            let s = self.snapshot()
+            var context = s.context
+            context.decoderCache = s.decoderCache
+            return context
+        }
         recorder.onLive = { [weak self] status in
             guard let self else { return }
             var next = status

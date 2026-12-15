@@ -76,6 +76,8 @@ final class TimelineRecorder {
     private var fogBuffer: [GeoSample] = []
     /// Fixes stored since the last save; saved every 20 so a suspension or crash loses almost nothing.
     private var unsaved = 0
+    /// What the last pass that changed nothing lasting started from (`PassKey`).
+    private var settled: PassKey?
 
     var classifierContext: @MainActor () -> ClassifierContext = { ClassifierContext() }
     var onItemsClosed: (@MainActor ([TimelineItem]) -> Void)?
@@ -143,22 +145,70 @@ final class TimelineRecorder {
         return dt >= 60 || moved >= 25
     }
 
+    /// Everything a pass reads (EP-15). After a pass that closed nothing and did not extend the closed visit,
+    /// the store holds exactly the drafts that pass made: another pass over the same key would make the same
+    /// drafts again and change nothing, so it is skipped.
+    private struct PassKey: Equatable {
+        struct Item: Equatable {
+            let id: UUID
+            let kind: String
+            let start: Date
+            let end: Date
+            let isUserEdited: Bool
+            let isClosed: Bool
+        }
+        let anchor: Item?
+        let anchorCenter: GeoPoint?
+        let anchorRadius: Double?
+        let anchorLeadOut: GeoPoint?
+        let tailStart: Date
+        let sampleCount: Int
+        let newest: Date
+        let items: [Item]
+        /// A new decoder cache means a new classifier context (stations or remembered routes changed).
+        let classifier: UUID?
+    }
+
+    private static func key(_ item: TimelineItem) -> PassKey.Item {
+        PassKey.Item(id: item.id, kind: item.kindRaw, start: item.startDate, end: item.endDate,
+                     isUserEdited: item.isUserEdited, isClosed: item.isClosed)
+    }
+
     /// Re-segments everything after the last closed item.
+    ///
+    /// The classifier context carries a decoder cache (`ModeDecoder.Cache`), so the journey that is still open
+    /// is not decoded from scratch every 45 s; and a pass over exactly what the last quiet pass saw is skipped.
     func processTail() {
         lastProcessed = Date()
         flush()
         let anchorItem = context.lastClosedItem()
         guard let tailStart = anchorItem?.endDate ?? context.earliestSample()?.timestamp else { return }
+        let existing = context.items(from: tailStart, to: .distantFuture)
+        let classifier = classifierContext()
+        let count = (try? context.fetchCount(FetchDescriptor<LocationSample>(
+            predicate: #Predicate { $0.timestamp >= tailStart }))) ?? -1
+        let latest = context.latestSample()
+        func passKey(_ items: [TimelineItem]) -> PassKey? {
+            guard let latest, count >= 0 else { return nil }
+            return PassKey(anchor: anchorItem.map(Self.key), anchorCenter: anchorItem?.center,
+                           anchorRadius: anchorItem?.radius, anchorLeadOut: anchorItem?.leadOut,
+                           tailStart: tailStart, sampleCount: count, newest: latest.timestamp,
+                           items: items.map(Self.key), classifier: classifier.decoderCache?.id)
+        }
+        if let settled, let latest, passKey(existing) == settled {
+            publishLive(current: existing.last ?? anchorItem, newest: latest.geoSample)
+            return
+        }
+        settled = nil
         // Fixes a closed item owns are never segmented again.
         let samples = context.samples(from: tailStart, to: .distantFuture).filter { $0.item?.isClosed != true }
         guard let newest = samples.last else { return }
-        let existing = context.items(from: tailStart, to: .distantFuture)
         // Hand-edited items in the tail are kept; only fixes after them are re-segmented.
         let editedEnd = existing.filter(\.isUserEdited).map(\.endDate).max()
         let start = max(tailStart, editedEnd ?? tailStart)
         var free = samples.filter { $0.timestamp >= start }
         guard !free.isEmpty else { return }
-        let classifier = classifierContext()
+        var extended = false
         let segmented = TimelineSegmenter.segment(free.map(\.geoSample), context: classifier)
         // A stay that simply goes on extends the closed visit before it instead of starting a new row, and a
         // silence across the seam is judged as if both sides were one stretch (`RecorderTail`).
@@ -171,6 +221,7 @@ final class TimelineRecorder {
             let plan = RecorderTail.plan(segmented, after: anchor, context: classifier)
             drafts = plan.drafts
             if let end = plan.anchorEnd {
+                extended = true
                 let taken = Set(plan.anchorSamples.map(\.timestamp))
                 let moving = free.filter { taken.contains($0.timestamp) }
                 if !moving.isEmpty { anchorItem.samples.append(contentsOf: moving) }
@@ -211,6 +262,7 @@ final class TimelineRecorder {
         for item in closed { item.isClosed = true }
         for visit in closed where visit.isVisit { learner.attach(visit) }
         do { try context.save() } catch { log.error("save failed: \(error.localizedDescription, privacy: .public)") }
+        if closed.isEmpty && !extended { settled = passKey(context.items(from: tailStart, to: .distantFuture)) }
         if !closed.isEmpty { onItemsClosed?(closed) }
         publishLive(current: items.last, newest: newest.geoSample)
     }
