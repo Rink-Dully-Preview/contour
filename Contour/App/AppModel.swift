@@ -11,7 +11,10 @@ import os
 final class AppModel {
     static let shared = AppModel()
 
-    private(set) var container: ModelContainer
+    private(set) var storageError: String?
+    private var openedStore: ModelContainer?
+    // The timeline hierarchy is mounted only after opening a store.
+    var container: ModelContainer { openedStore! }
     private(set) var isDemo: Bool
     /// Changes when the store is swapped (demo on/off) so the UI rebuilds against the new store.
     private(set) var storeID = UUID()
@@ -36,36 +39,51 @@ final class AppModel {
     let photos = PhotoMatcher()
     let health = HealthService()
     let stations = TransitStationIndex()
-    @ObservationIgnored private(set) var learner: PlaceLearner
-    @ObservationIgnored private(set) var recorder: TimelineRecorder
-    @ObservationIgnored private(set) var exporter: Exporter
-    @ObservationIgnored private(set) var routes: RouteMemoryStore
+    @ObservationIgnored private(set) var learner: PlaceLearner!
+    @ObservationIgnored private(set) var recorder: TimelineRecorder!
+    @ObservationIgnored private(set) var exporter: Exporter!
+    @ObservationIgnored private(set) var routes: RouteMemoryStore!
     @ObservationIgnored private var filter = KalmanFilter2D()
     private let log = Logger(subsystem: "app.contour", category: "app")
 
     private init() {
         let defaults = UserDefaults.standard
-        let demo = defaults.bool(forKey: AppSettings.demoMode)
+        // Only screenshot automation may opt into demo on launch.
+        let demo = ProcessInfo.processInfo.arguments.contains("-ContourDemo") && defaults.bool(forKey: AppSettings.demoMode)
+        defaults.removeObject(forKey: AppSettings.demoMode)
         isDemo = demo
         launchScreen = defaults.string(forKey: AppSettings.screen)
         trackingEnabled = defaults.object(forKey: AppSettings.trackingEnabled) as? Bool ?? false
-        let container = AppModel.makeContainer(demo: demo)
-        self.container = container
-        let learner = PlaceLearner(context: container.mainContext)
-        self.learner = learner
-        recorder = TimelineRecorder(context: container.mainContext, learner: learner)
-        exporter = Exporter(context: container.mainContext)
-        routes = RouteMemoryStore(context: container.mainContext)
         fog = FogStore(persistent: !demo)
+        openStore(demo: demo)
         wire()
-        if demo { loadDemo() }
     }
 
-    static func makeContainer(demo: Bool) -> ModelContainer {
-        if let c = try? ContourStore.makeContainer(inMemory: demo) { return c }
-        // A store that cannot be opened must not crash the app; fall back to memory and say so in the log.
-        Logger(subsystem: "app.contour", category: "app").error("persistent store failed; using memory")
-        return try! ContourStore.makeContainer(inMemory: true)
+    private func openStore(demo: Bool) {
+        do {
+            let store = try ContourStore.makeContainer(inMemory: demo)
+            openedStore = store
+            storageError = nil
+            isDemo = demo
+            learner = PlaceLearner(context: store.mainContext)
+            recorder = TimelineRecorder(context: store.mainContext, learner: learner)
+            exporter = Exporter(context: store.mainContext)
+            routes = RouteMemoryStore(context: store.mainContext)
+            configureRecorder()
+            storeID = UUID()
+            if demo { loadDemo() }
+        } catch {
+            storageError = error.localizedDescription
+            log.error("Could not open timeline store")
+        }
+    }
+
+    func retryStorage() {
+        openStore(demo: false)
+        guard storageError == nil else { return }
+        fog = FogStore(persistent: true)
+        startTimeline()
+        sceneBecameActive()
     }
 
     var context: ModelContext { container.mainContext }
@@ -84,7 +102,6 @@ final class AppModel {
             self.location.motionChanged(hint, confidence: self.motion.confidence)
         }
         authorization = location.authorization
-        configureRecorder()
     }
 
     /// What the classifier knows besides the fixes: MapKit stations seen so far, the bundled rail network
@@ -118,6 +135,11 @@ final class AppModel {
         BackgroundRefresh.register { [weak self] in self?.backgroundRefresh() }
         // Decode the bundled rail network off the main thread before the first trip needs it.
         Task.detached(priority: .utility) { _ = TransitNetwork.bundled }
+        startTimeline()
+    }
+
+    private func startTimeline() {
+        guard storageError == nil else { return }
         if !isDemo {
             // Older builds could store 0 s / 0 m trips and split stays; fold them once, quietly.
             editor.repairGhosts(from: Date().addingTimeInterval(-60 * 86_400), to: Date())
@@ -133,6 +155,7 @@ final class AppModel {
     }
 
     private func startSensors() {
+        guard storageError == nil else { return }
         location.start()
         motion.start()
         live.isTracking = true
@@ -158,6 +181,7 @@ final class AppModel {
     }
 
     func sceneBecameActive() {
+        guard storageError == nil else { return }
         authorization = location.authorization
         photosAuthorized = PhotoMatcher.isAuthorized
         if !isDemo {
@@ -169,6 +193,7 @@ final class AppModel {
     }
 
     func sceneEnteredBackground() {
+        guard storageError == nil else { return }
         guard !isDemo else { return }
         recorder.flushExplored()
         recorder.flush()
@@ -178,6 +203,7 @@ final class AppModel {
     }
 
     func backgroundRefresh() {
+        guard storageError == nil else { return }
         guard !isDemo else { return }
         location.resume()
         recorder.flushExplored()
@@ -190,27 +216,20 @@ final class AppModel {
     // MARK: Demo
 
     func setDemo(_ on: Bool) {
-        guard on != isDemo else { return }
-        if on { stopSensors() }
-        isDemo = on
-        UserDefaults.standard.set(on, forKey: AppSettings.demoMode)
-        container = AppModel.makeContainer(demo: on)
-        learner = PlaceLearner(context: container.mainContext)
-        recorder = TimelineRecorder(context: container.mainContext, learner: learner)
-        exporter = Exporter(context: container.mainContext)
-        routes = RouteMemoryStore(context: container.mainContext)
-        fog = FogStore(persistent: !on)
-        filter = KalmanFilter2D()
-        configureRecorder()
+        guard storageError == nil, !importer.isRunning, on != isDemo else { return }
         if on {
-            loadDemo()
-        } else {
-            demoGeneration += 1
-            demoLoading = false
-            stations.seeded = []
-            if trackingEnabled { startSensors() }
+            stopSensors()
+            recorder.flush()
+            fog.save()
         }
-        storeID = UUID()
+        demoGeneration += 1
+        demoLoading = false
+        stations.seeded = []
+        filter = KalmanFilter2D()
+        openStore(demo: on)
+        guard storageError == nil else { return }
+        fog = FogStore(persistent: !on)
+        if !on && trackingEnabled { startSensors() }
     }
 
     private func loadDemo() {

@@ -261,17 +261,18 @@ struct SettingsView: View {
                 dismiss()
                 model.setDemo(on)
             }))
+            .disabled(model.importer.isRunning)
         } header: {
             label("Demo")
         } footer: {
-            Text("Shows synthetic days around Shibuya, Shinjuku, Yoyogi Park, Roppongi and a ski day at Happo-one, in a separate in-memory store. Your own timeline is not touched.")
+            Text("Shows synthetic days around Shibuya, Shinjuku, Yoyogi Park, Roppongi and a ski day at Happo-one, in a separate in-memory store. Recording pauses until you turn off demo data or relaunch Contour.")
         }
     }
 
     private var about: some View {
         Section {
             row("Version", Bundle.main.shortVersion)
-            row("Store", model.isDemo ? "Demo (memory)" : "On device")
+            row("Store", model.storageError != nil ? "Unavailable" : model.isDemo ? "Demo (memory)" : "On device")
         } header: {
             label("About")
         }
