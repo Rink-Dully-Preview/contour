@@ -36,15 +36,17 @@ xcrun simctl ui "$UDID" appearance dark || true
 xcrun simctl install "$UDID" "$APP"
 
 MARKER=""
+# Screens whose ready marker never came: the run still captures the rest, then fails (HY-11).
+NOT_READY=""
 
-# Launches the app on one demo screen, waits until the app says the screen is set up (it writes $MARKER once the
-# demo days are built and the screen's animations have settled), then gives the map `settle` seconds for tiles.
+# Launches the app on one demo screen (the screen's name is also the file's), waits until the app says the screen
+# is set up (it writes $MARKER once the demo days are built and the screen's animations have settled), then gives
+# the map `settle` seconds for tiles.
 capture() {
-  local name="$1" settle="$2" screen="${3:-$1}" waited=0
-  shift 3 2>/dev/null || shift $#
+  local name="$1" settle="$2" waited=0
   xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
   if [ -n "$MARKER" ]; then rm -f "$MARKER"; fi
-  xcrun simctl launch "$UDID" "$BUNDLE" -ContourDemo YES -ContourScreen "$screen" "$@" >/dev/null
+  xcrun simctl launch "$UDID" "$BUNDLE" -ContourDemo YES -ContourScreen "$name" >/dev/null
   if [ -z "$MARKER" ]; then
     # The data container exists once the app has launched; it stays the same for later launches.
     MARKER="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)/tmp/contour-screen-ready"
@@ -57,6 +59,7 @@ capture() {
     echo "$name ready after ${waited}s"
   else
     echo "warning: $name not ready after ${waited}s; capturing anyway"
+    NOT_READY="$NOT_READY $name"
     # Where the app is stuck: sample its main thread (simulator apps are ordinary processes on the Mac).
     local pid
     pid=$(pgrep -f "Contour.app/Contour" | head -1 || true)
@@ -90,3 +93,8 @@ capture storage 2
 xcrun simctl spawn "$UDID" log show --last 20m --style compact \
   --predicate 'subsystem == "app.contour" OR (process == "Contour" AND messageType == error)' > "$OUT/app-log.txt" 2>&1 || true
 ls -la "$OUT"
+
+if [ -n "$NOT_READY" ]; then
+  echo "error: never ready:$NOT_READY (see hang-*.txt and app-log.txt)"
+  exit 1
+fi

@@ -53,6 +53,16 @@ struct RouteGeometry {
 
     var length: Double { cumulative.last ?? 0 }
 
+    /// The trip's own distance (`ItemStats`, from speed and time), which every readout shows. The drawn line runs
+    /// through each fix and reads a few percent longer, so a position along it is scaled to this.
+    let reportedDistance: Double
+
+    /// How far along the trip fix `i` is, on the scale of `reportedDistance`.
+    func distanceAlong(_ i: Int) -> Double {
+        guard length > 0, cumulative.indices.contains(i) else { return 0 }
+        return cumulative[i] / length * reportedDistance
+    }
+
     init(item: TimelineItem) {
         id = item.id
         mode = item.mode
@@ -90,12 +100,14 @@ struct RouteGeometry {
         points = pts
         coordinates = pts.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
         cumulative = Geo.cumulativeDistances(pts)
+        let drawn = cumulative.last ?? 0
+        reportedDistance = item.isTrip && item.distance.isFinite && item.distance > 0 ? item.distance : drawn
         altitudes = alts
         speeds = spds
         let length = cumulative.last ?? 0
         displayAltitudes = ProfileSmoothing.smooth(alts, cumulative: cumulative,
                                                    halfWindow: ProfileSmoothing.halfWindow(forLength: length))
-        displaySpeeds = ProfileSmoothing.smooth(spds, cumulative: cumulative,
+        displaySpeeds = ProfileSmoothing.smoothSpeeds(spds, cumulative: cumulative,
                                                 halfWindow: ProfileSmoothing.halfWindow(forLength: length, minimum: 8) / 2)
         times = ts
         func coordinate(_ p: GeoPoint) -> CLLocationCoordinate2D {
@@ -287,7 +299,9 @@ final class TimelineUIState {
     /// An item to expand once its day's items have loaded (opening a visit from the place screen).
     /// `DayScene` consumes it: when `items` contains it, it calls `expand` and clears it.
     var pendingExpandID: UUID?
+    /// Built geometry per item. Bounded (HY-7): browsing many days must not keep every route's points in memory.
     @ObservationIgnored private var cache: [UUID: (key: String, geometry: RouteGeometry)] = [:]
+    private static let cacheLimit = 400
     /// What MapKit has shown it allows for pitch (see `PitchLimit`), and the last framing, to correct it once.
     @ObservationIgnored private var pitchLimit = PitchLimit()
     @ObservationIgnored private var lastFraming: Framing?
@@ -335,9 +349,15 @@ final class TimelineUIState {
     }
 
     func geometry(for item: TimelineItem) -> RouteGeometry {
-        let key = "\(item.samples.count)|\(item.endDate.timeIntervalSince1970)|\(item.startDate.timeIntervalSince1970)|\(item.modeRaw)|\(item.routeName ?? "")"
+        // Everything the geometry reads: an edit that moves a lead-in, the centre or the distance redraws it.
+        let ends: [Double?] = [item.leadInLatitude, item.leadInLongitude, item.leadOutLatitude, item.leadOutLongitude]
+        let lead: String = ends.map { (v: Double?) -> String in v.map { String($0) } ?? "-" }.joined(separator: ",")
+        let shape = "\(item.latitude),\(item.longitude),\(item.radius),\(item.distance)"
+        let times = "\(item.startDate.timeIntervalSince1970)|\(item.endDate.timeIntervalSince1970)"
+        let key = "\(item.samples.count)|\(times)|\(item.modeRaw)|\(item.routeName ?? "")|\(lead)|\(shape)"
         if let hit = cache[item.id], hit.key == key { return hit.geometry }
         let g = RouteGeometry(item: item)
+        if cache.count >= Self.cacheLimit { cache.removeAll(keepingCapacity: true) }
         cache[item.id] = (key, g)
         return g
     }

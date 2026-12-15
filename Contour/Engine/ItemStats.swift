@@ -107,7 +107,8 @@ enum Format {
     static func distance(_ meters: Double) -> String {
         guard meters.isFinite else { return missing }
         if meters < 1_000 { return whole(meters).map { "\($0) m" } ?? missing }
-        if meters < 100_000 { return String(format: "%.1f km", meters / 1_000) }
+        // One decimal up to 1,000 km, so a month's total reads the same in a headline and in a list.
+        if meters < 1_000_000 { return String(format: "%.1f km", meters / 1_000) }
         return whole(meters / 1_000).map { "\($0) km" } ?? missing
     }
 
@@ -125,6 +126,9 @@ enum Format {
     }
 
     static func elevation(_ meters: Double) -> String { whole(meters).map { "\($0) m" } ?? missing }
+
+    /// A whole number (counts, beats per minute, kilocalories).
+    static func count(_ value: Double) -> String { whole(value).map { "\($0)" } ?? missing }
 
     static func coordinate(_ p: GeoPoint) -> String {
         String(format: "%.5f, %.5f", p.latitude, p.longitude)

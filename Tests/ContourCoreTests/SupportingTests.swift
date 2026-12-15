@@ -124,7 +124,10 @@ final class InsightsTests: XCTestCase {
         XCTAssertEqual(Format.duration(3_900), "1h 5m")
         XCTAssertEqual(Format.duration(300), "5 min")
         XCTAssertEqual(Format.duration(42), "42 s")
-        XCTAssertEqual(Format.distance(250_400), "250 km")
+        XCTAssertEqual(Format.distance(250_400), "250.4 km")
+        XCTAssertEqual(Format.distance(1_234_567), "1235 km")
+        XCTAssertEqual(Format.count(87.4), "87")
+        XCTAssertEqual(Format.count(.nan), Format.missing)
         XCTAssertEqual(Format.elevation(1_680.4), "1680 m")
         XCTAssertEqual(Format.speedKmh(10), "36.0 km/h")
     }

@@ -176,7 +176,7 @@ struct CalendarSheet: View {
         let entries: [CalendarActivity.Entry] = model.context.items(from: interval.start, to: interval.end).map {
             (start: $0.startDate, end: $0.endDate, distance: $0.isTrip ? $0.distance : 0, isTrip: $0.isTrip)
         }
-        activity = CalendarActivity.days(for: entries, calendar: calendar)
+        activity = CalendarActivity.days(for: entries, calendar: calendar, within: interval)
     }
 }
 
