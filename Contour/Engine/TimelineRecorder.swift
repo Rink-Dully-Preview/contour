@@ -125,8 +125,11 @@ final class TimelineRecorder {
             && abs(date.timeIntervalSinceNow) < 86_400 {
             guard context.sampleCount(from: date.addingTimeInterval(-120), to: date.addingTimeInterval(120)) == 0
             else { continue }
-            // AP-14: the altitude of the nearest fix in time, however far; with none it is unknown, not 0 m.
+            // AP-14: CLVisit has no altitude. Borrow the nearest fix's only when it was taken at this place;
+            // otherwise the height is unknown (0 m with no vertical accuracy), never another place's.
+            let place = GeoPoint(visit.coordinate.latitude, visit.coordinate.longitude)
             let altitude = context.nearestSample(to: date)?.geoSample
+                .flatMap { Geo.distance($0.point, place) <= max(300, accuracy) ? $0 : nil }
             let fix = GeoSample(timestamp: date, latitude: visit.coordinate.latitude,
                                 longitude: visit.coordinate.longitude, altitude: altitude?.altitude ?? 0,
                                 horizontalAccuracy: accuracy, verticalAccuracy: altitude?.verticalAccuracy ?? -1,
