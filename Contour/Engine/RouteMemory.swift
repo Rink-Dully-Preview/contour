@@ -15,17 +15,22 @@ struct RouteMemoryEntry: Codable, Equatable, Identifiable, Sendable {
     var label: String?
 }
 
-/// Route memory: a mode the person picked for a leg becomes a strong prior for frames that later move along the
-/// same path, in either direction, at a speed that mode allows.
+/// Route memory: a mode the person picked for a leg becomes a prior for frames that later move along the same
+/// path, in either direction, at a speed that mode and that leg allow.
 ///
-/// The prior is capped and fades with age, so it tips close calls (train vs. car, train vs. bicycle) without
-/// overruling evidence that clearly says otherwise: a remembered train leg never makes a walk a train, because
-/// frames at walking pace are not eligible for a train prior.
+/// The prior is bounded and fades with age. It multiplies the remembered mode's own evidence, so it tips close
+/// calls and cannot relabel a ride whose speed or behaviour does not fit: a bicycle, a run or a car on a road
+/// where a bus ride was remembered stays what it is. Only a remembered train leg can overrule the car and the
+/// bus along its own track (`ModeDecoder`), because nothing else runs on rails.
 struct RouteMemory: Sendable {
     /// Maximum points kept per path.
     static let signaturePoints = 160
-    /// A frame this close to a remembered path is on it (metres).
-    static let corridor = 60.0
+    /// A frame this close to a remembered path is on it (metres). Narrow on purpose: the street beside a
+    /// remembered track is not the track.
+    static let corridor = 35.0
+    /// A silence is a remembered leg again when its two ends are this close to the leg's ends (metres): station
+    /// exits differ, and the first fix above ground is vague.
+    static let endTolerance = 150.0
     /// Two corrections are the same leg when their paths stay this close on average (metres).
     static let sameLegDistance = 110.0
     static let halfLife: TimeInterval = 180 * 86_400
@@ -128,17 +133,31 @@ struct RouteMemory: Sendable {
 
     /// How much of the prior a frame moving at `speed` (m/s, a high percentile) gets for `mode`: none when the
     /// speed rules the mode out, and a little less while stopped (a train at a station, but also a person on the
-    /// platform). Walking pace never gets a vehicle prior, so a remembered train leg never makes a walk a train.
+    /// platform). Walking pace never gets a vehicle prior, so a remembered train leg never makes a walk a train,
+    /// and running pace never gets a bus or a car prior.
     static func eligibility(_ mode: TransportMode, speed v: Double) -> Double {
         switch mode {
         case .walking: return v <= 2.7 ? 1 : 0
         case .running: return v >= 1.6 && v <= 6.8 ? 1 : 0
-        case .cycling: return v >= 1.4 && v <= 14 ? 1 : 0
-        case .driving, .bus: return v < 0.6 ? 0.6 : v >= 2.5 && v <= 50 ? 1 : 0
-        case .train, .subway: return v < 0.6 ? 0.6 : v >= 3 && v <= 95 ? 1 : 0
+        case .cycling: return v >= 2.5 && v <= 14 ? 1 : 0
+        case .driving, .bus: return v < 0.6 ? 0.6 : v >= 4 && v <= 50 ? 1 : 0
+        case .train, .subway: return v < 0.6 ? 0.6 : v >= 4 && v <= 95 ? 1 : 0
         case .airplane: return v >= 35 ? 1 : 0
         case .skiing, .lift, .unknown: return 0
         }
+    }
+
+    /// Whether a frame's speed fits the remembered leg's own pace (its average, stops included): between half
+    /// and three times it, or standing still. A bicycle does not ride a remembered train leg at train pace.
+    static func fits(_ entry: RouteMemoryEntry, speed v: Double) -> Bool {
+        guard entry.typicalSpeed > 0, v >= 0.6 else { return true }
+        return v >= 0.5 * entry.typicalSpeed && v <= 3 * entry.typicalSpeed
+    }
+
+    private func weight(_ e: RouteMemoryEntry, now: Date) -> Double {
+        let age = max(0, now.timeIntervalSince(e.lastUsed))
+        let fade = pow(0.5, age / Self.halfLife)
+        return min(Self.maximumPrior, 0.9 * (1 + log(Double(max(1, e.hitCount))))) * fade
     }
 
     /// Extra support per mode for a decoder frame at `point` moving at `speed`.
@@ -146,16 +165,30 @@ struct RouteMemory: Sendable {
         guard !indexed.isEmpty else { return [:] }
         var out: [TransportMode: Double] = [:]
         for item in indexed {
-            let eligible = Self.eligibility(item.entry.mode, speed: speed)
-            guard eligible > 0 else { continue }
+            let e = item.entry
+            let eligible = Self.eligibility(e.mode, speed: speed)
+            guard eligible > 0, Self.fits(e, speed: speed) else { continue }
             let p = item.projection.project(point)
             guard p.x >= item.minX, p.x <= item.maxX, p.y >= item.minY, p.y <= item.maxY else { continue }
             guard Self.distance(p, to: item.xy) <= Self.corridor else { continue }
+            out[e.mode] = max(out[e.mode] ?? 0, weight(e, now: now) * eligible)
+        }
+        return out
+    }
+
+    /// Support per mode for a silence (no fixes) from `a` to `b` covered at `speed`: a remembered leg whose two
+    /// ends are the silence's ends, in either direction, at a pace that leg allows. This is how a commute fixed
+    /// once to "subway" is a subway again the next day.
+    func prior(silentFrom a: GeoPoint, to b: GeoPoint, speed: Double, now: Date) -> [TransportMode: Double] {
+        var out: [TransportMode: Double] = [:]
+        for item in indexed {
             let e = item.entry
-            let age = max(0, now.timeIntervalSince(e.lastUsed))
-            let fade = pow(0.5, age / Self.halfLife)
-            let weight = min(Self.maximumPrior, 0.9 * (1 + log(Double(max(1, e.hitCount))))) * fade * eligible
-            out[e.mode] = max(out[e.mode] ?? 0, weight)
+            guard let first = e.path.first, let last = e.path.last else { continue }
+            guard Self.eligibility(e.mode, speed: speed) > 0, Self.fits(e, speed: speed) else { continue }
+            let forward = max(Geo.distance(a, first), Geo.distance(b, last))
+            let backward = max(Geo.distance(a, last), Geo.distance(b, first))
+            guard min(forward, backward) <= Self.endTolerance else { continue }
+            out[e.mode] = max(out[e.mode] ?? 0, weight(e, now: now))
         }
         return out
     }

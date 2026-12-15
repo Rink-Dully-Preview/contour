@@ -64,7 +64,8 @@ enum TimelineWriter {
 ///
 /// Fixes are stored (sparsely when still), and every 45 s the "open tail" (everything after the last closed item)
 /// is segmented again. Items that ended more than ten minutes before the newest fix are closed and never
-/// re-segmented, so edits and selections stay stable.
+/// re-segmented, so edits and selections stay stable; the trips between two stays close together
+/// (`RecorderTail.closable`).
 @MainActor
 final class TimelineRecorder {
     private let context: ModelContext
@@ -84,6 +85,8 @@ final class TimelineRecorder {
     init(context: ModelContext, learner: PlaceLearner) {
         self.context = context
         self.learner = learner
+        // CoreLocation hands its cached last fix over again on every launch: without this it is stored twice.
+        lastStored = context.latestSample()?.geoSample
     }
 
     func ingest(_ s: GeoSample) {
@@ -163,7 +166,8 @@ final class TimelineRecorder {
         if let anchorItem, editedEnd == nil {
             let anchor = RecorderTail.Anchor(kind: anchorItem.kind, center: anchorItem.center,
                                              radius: anchorItem.radius, end: anchorItem.endDate,
-                                             tail: Array(anchorItem.sortedSamples.suffix(32).map(\.geoSample)))
+                                             tail: Array(anchorItem.sortedSamples.suffix(32).map(\.geoSample)),
+                                             leadOut: anchorItem.isTrip ? anchorItem.leadOut : nil)
             let plan = RecorderTail.plan(segmented, after: anchor, context: classifier)
             drafts = plan.drafts
             if let end = plan.anchorEnd {
@@ -173,7 +177,7 @@ final class TimelineRecorder {
                 free.removeAll { taken.contains($0.timestamp) }
                 anchorItem.endDate = end
                 anchorItem.stats = ItemStats.compute(samples: anchorItem.sortedSamples.map(\.geoSample),
-                                                     start: anchorItem.startDate, end: end)
+                                                     start: anchorItem.startDate, end: end, isVisit: true)
             }
         }
         guard !drafts.isEmpty else {
@@ -202,11 +206,9 @@ final class TimelineRecorder {
         }
         TimelineWriter.assign(free, to: items)
 
-        var closed: [TimelineItem] = []
-        for item in items.dropLast(2) where newest.timestamp.timeIntervalSince(item.endDate) > 600 {
-            item.isClosed = true
-            closed.append(item)
-        }
+        // Whole stretches between stays close together, by the rule the replay uses (`RecorderTail.closable`).
+        let closed = Array(items.prefix(RecorderTail.closable(drafts, newest: newest.timestamp)))
+        for item in closed { item.isClosed = true }
         for visit in closed where visit.isVisit { learner.attach(visit) }
         do { try context.save() } catch { log.error("save failed: \(error.localizedDescription, privacy: .public)") }
         if !closed.isEmpty { onItemsClosed?(closed) }

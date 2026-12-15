@@ -89,6 +89,8 @@ enum RecorderTail {
         var end: Date
         /// Its last fixes (up to 32), so a silence across the seam is judged as the segmenter would.
         var tail: [GeoSample] = []
+        /// For a closed trip: where its line ends when that is not its last fix (a leg without fixes).
+        var leadOut: GeoPoint?
     }
 
     struct Plan: Equatable, Sendable {
@@ -102,51 +104,47 @@ enum RecorderTail {
     /// A closed visit is final, but a stay that simply goes on is still that visit: a tail that starts with a
     /// visit at the same place, or with drift that goes nowhere, extends it instead of starting a new row
     /// (otherwise every drifted fix after the ten-minute close would split one stay into several).
+    ///
+    /// A silence across the seam is judged as inside one segmentation, whatever the closed item is: a leg of
+    /// its own when it covered real ground (after a closed walk as much as after a closed visit), otherwise an
+    /// estimated departure.
     static func plan(_ drafts: [SegmentDraft], after anchor: Anchor?, config c: SegmenterConfig = SegmenterConfig(),
                      context: ClassifierContext = ClassifierContext()) -> Plan {
         var plan = Plan(drafts: drafts, anchorEnd: nil)
         guard let anchor else { return plan }
-        guard anchor.kind == .visit else {
-            closeSeam(&plan, after: anchor)
-            return plan
-        }
-        let place = SegmentDraft(kind: .visit, mode: .unknown, start: anchor.end, end: anchor.end, samples: [],
-                                 center: anchor.center, radius: anchor.radius, confidence: 1)
-        while let first = plan.drafts.first {
-            let samePlace = first.kind == .visit && Geo.distance(first.center, anchor.center)
-                <= max(c.mergeVisitDistance, min(200, 0.75 * (anchor.radius + first.radius)))
-            let ghost = first.kind == .trip && !first.samples.isEmpty
-                && TimelineSegmenter.isGhost(first, beside: place, c)
-                && (plan.drafts.count == 1 || plan.drafts[1].kind == .visit)
-            guard samePlace || ghost else { break }
-            plan.anchorSamples += first.samples
-            plan.anchorEnd = max(plan.anchorEnd ?? anchor.end, first.end)
-            plan.drafts.removeFirst()
-        }
-        // A silence across the seam is judged as inside one segmentation: a transit leg or an estimated
-        // connector, or an estimated departure, with the closed visit covering the rest of the silence.
+        let isVisit = anchor.kind == .visit
+        if isVisit { extendVisit(&plan, anchor, c) }
         let last = plan.anchorSamples.last ?? anchor.tail.last
         if let a = last, let first = plan.drafts.first, let b = first.samples.first {
-            let before = SegmentDraft(kind: .visit, mode: .unknown, start: anchor.end, end: anchor.end,
+            let before = SegmentDraft(kind: anchor.kind, mode: .unknown, start: anchor.end, end: anchor.end,
                                       samples: Array((anchor.tail + plan.anchorSamples).suffix(32)),
                                       center: anchor.center, radius: anchor.radius, confidence: 1)
             let dt = b.timestamp.timeIntervalSince(a.timestamp)
-            if dt >= c.gapLegMinimumDuration, Geo.distance(a, b) >= c.gapLegMinimumDistance,
-               var leg = TimelineSegmenter.silentLeg(from: a, to: b, before: before, after: first, config: c,
-                                                     context: context) {
-                leg.stats = ItemStats.compute(samples: [], start: leg.start, end: leg.end, leadIn: leg.leadIn,
-                                              leadOut: leg.leadOut)
-                plan.drafts.insert(leg, at: 0)
-                plan.anchorEnd = max(anchor.end, leg.start)
-            } else if first.kind == .trip, dt >= c.boundarySilence {
+            let silent = dt >= c.gapLegMinimumDuration && Geo.distance(a, b) >= c.gapLegMinimumDistance
+            let found = silent ? TimelineSegmenter.silentLeg(from: a, to: b, before: before, after: first, config: c,
+                                                            context: context) : nil
+            // Between two trips an unexplained silence is the next trip's estimated start, not a row.
+            let unexplained = !isVisit && first.kind == .trip && found?.mode == .unknown
+            if var leg = found, !unexplained {
+                if isVisit { plan.anchorEnd = max(anchor.end, leg.start) }
+                // A silence of the mode of the ride that follows is that ride's estimated start (its lead-in,
+                // below), as in a single pass, not a row of its own.
+                if first.kind != .trip || first.mode != leg.mode || leg.mode.isSki {
+                    leg.stats = ItemStats.compute(samples: [], start: leg.start, end: leg.end, leadIn: leg.leadIn,
+                                                  leadOut: leg.leadOut)
+                    plan.drafts.insert(leg, at: 0)
+                    plan.drafts[1].start = leg.end
+                }
+            } else if isVisit, first.kind == .trip, dt >= c.boundarySilence {
                 let boundary = TimelineSegmenter.boundary(before, first, c)
                 plan.anchorEnd = max(plan.anchorEnd ?? anchor.end, min(boundary, b.timestamp))
             }
         }
-        // The first trip of the tail leaves the closed visit: its line and distance start there.
-        if !plan.drafts.isEmpty, plan.drafts[0].kind == .trip, !plan.drafts[0].samples.isEmpty {
+        // The first trip of the tail leaves the closed item: its line and distance start where that ended.
+        let origin = isVisit ? anchor.center : anchor.leadOut ?? anchor.tail.last?.point
+        if let origin, !plan.drafts.isEmpty, plan.drafts[0].kind == .trip, !plan.drafts[0].samples.isEmpty {
             var d = plan.drafts[0]
-            d.leadIn = anchor.center
+            d.leadIn = origin
             d.start = plan.anchorEnd ?? anchor.end
             d.stats = ItemStats.compute(samples: d.samples, start: d.start, end: d.end, leadIn: d.leadIn,
                                         leadOut: d.leadOut)
@@ -167,6 +165,24 @@ enum RecorderTail {
         return plan
     }
 
+    /// Leading drafts that are the closed visit going on (the same place, or drift that goes nowhere) are
+    /// handed to it.
+    private static func extendVisit(_ plan: inout Plan, _ anchor: Anchor, _ c: SegmenterConfig) {
+        let place = SegmentDraft(kind: .visit, mode: .unknown, start: anchor.end, end: anchor.end, samples: [],
+                                 center: anchor.center, radius: anchor.radius, confidence: 1)
+        while let first = plan.drafts.first {
+            let samePlace = first.kind == .visit && Geo.distance(first.center, anchor.center)
+                <= max(c.mergeVisitDistance, min(200, 0.75 * (anchor.radius + first.radius)))
+            let ghost = first.kind == .trip && !first.samples.isEmpty
+                && TimelineSegmenter.isGhost(first, beside: place, c)
+                && (plan.drafts.count == 1 || plan.drafts[1].kind == .visit)
+            guard samePlace || ghost else { break }
+            plan.anchorSamples += first.samples
+            plan.anchorEnd = max(plan.anchorEnd ?? anchor.end, first.end)
+            plan.drafts.removeFirst()
+        }
+    }
+
     /// The tail starts exactly where the closed item now ends.
     private static func closeSeam(_ plan: inout Plan, after anchor: Anchor) {
         guard !plan.drafts.isEmpty else { return }
@@ -177,11 +193,17 @@ enum RecorderTail {
 
     /// How many leading open drafts are now final: all but the last two, once they ended `closeAfter` before
     /// the newest fix.
+    ///
+    /// The cut is always next to a visit. The trips between two stays are decoded as one stretch, and a leg
+    /// without fixes exists only while the fixes on both sides of its silence are in the tail, so a stretch
+    /// closes whole: closing the walk to the station on its own would drop the subway ride after it and make
+    /// the decoder start cold in the middle of a journey.
     static func closable(_ drafts: [SegmentDraft], newest: Date, closeAfter: TimeInterval = 600) -> Int {
         var count = 0
         for (i, d) in drafts.dropLast(2).enumerated() where newest.timeIntervalSince(d.end) > closeAfter {
             count = i + 1
         }
+        while count > 0, drafts[count - 1].kind != .visit, drafts[count].kind != .visit { count -= 1 }
         return count
     }
 }
@@ -228,7 +250,7 @@ enum TraceReplay {
             let drafts = TimelineSegmenter.segment(free, config: config, context: context)
             let anchor = closed.last.map {
                 RecorderTail.Anchor(kind: $0.kind, center: $0.center, radius: $0.radius, end: $0.end,
-                                    tail: Array($0.samples.suffix(32)))
+                                    tail: Array($0.samples.suffix(32)), leadOut: $0.kind == .trip ? $0.leadOut : nil)
             }
             let plan = RecorderTail.plan(drafts, after: anchor, config: config, context: context)
             if let end = plan.anchorEnd, !closed.isEmpty {

@@ -59,7 +59,13 @@ final class ModeDecoderTests: XCTestCase {
                                 ("network", ClassifierContext(transit: TransitNetwork(lines: [railLine])))] {
             let drafts = TimelineSegmenter.segment(samples, context: context)
             print("RAIL \(name): " + trips(drafts).map(\.mode.rawValue).joined(separator: ","))
-            if name != "none" { XCTAssertEqual(trips(drafts).map(\.mode), [.train], "\(name)\n" + TraceReplay.describe(drafts)) }
+            if name != "none" {
+                XCTAssertEqual(trips(drafts).map(\.mode), [.train], "\(name)\n" + TraceReplay.describe(drafts))
+            } else {
+                // Without stations or a corridor it may be a car or a bus, but it is one motorised ride.
+                XCTAssertEqual(trips(drafts).count, 1, TraceReplay.describe(drafts))
+                XCTAssertTrue(trips(drafts).allSatisfy { $0.mode.isMotorised }, TraceReplay.describe(drafts))
+            }
         }
     }
 
@@ -205,6 +211,11 @@ final class ModeDecoderTests: XCTestCase {
             if cadence != nil {
                 for (mode, t) in all where mode != .airplane {
                     XCTAssertGreaterThan((right[mode] ?? 0) / t, 0.85, "\(mode.rawValue) dense accuracy")
+                }
+            } else {
+                // Sparse fixes cannot tell most modes apart; walking and flying must still come out right.
+                for mode in [TransportMode.walking, .airplane] {
+                    XCTAssertGreaterThan((right[mode] ?? 0) / (all[mode] ?? 1), 0.7, "\(mode.rawValue) sparse accuracy")
                 }
             }
         }

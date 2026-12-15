@@ -169,7 +169,7 @@ final class TimelineItem {
                 longitude = c.longitude
                 radius = Stats.clamp(Geo.radius(of: geo.map(\.point), around: c), 15, 250)
             }
-            stats = ItemStats.compute(samples: geo, start: startDate, end: endDate)
+            stats = ItemStats.compute(samples: geo, start: startDate, end: endDate, isVisit: true)
         } else {
             stats = ItemStats.compute(samples: geo, start: startDate, end: endDate, leadIn: leadIn, leadOut: self.leadOut)
             var pts = geo.map(\.point)

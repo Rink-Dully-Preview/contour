@@ -81,6 +81,8 @@ struct ClassifierContext {
     var isMountainDay = false
     /// Learned routes (`RouteMemory.prior`): extra support per mode for a frame at a point moving at a speed.
     var routePrior: ((GeoPoint, Double) -> [TransportMode: Double])?
+    /// Learned routes for a silence between two points covered at a speed (`RouteMemory.prior(silentFrom:)`).
+    var silentRoutePrior: ((GeoPoint, GeoPoint, Double) -> [TransportMode: Double])?
     /// Bundled rail and subway lines with their stations, for corridor evidence and line names.
     var transit: TransitNetwork?
 
@@ -97,6 +99,7 @@ struct ClassifierContext {
         guard !memory.isEmpty else { return self }
         var c = self
         c.routePrior = { point, speed in memory.prior(at: point, speed: speed, now: now) }
+        c.silentRoutePrior = { a, b, speed in memory.prior(silentFrom: a, to: b, speed: speed, now: now) }
         return c
     }
 
@@ -182,15 +185,15 @@ enum ActivityClassifier {
         let speed = distance / duration
         if distance >= 45_000 && speed >= 55 { return .airplane }
         guard speed >= 3, speed <= 30, let start, let end else { return nil }
-        // Both ends on one bundled line: that line's kind (an above-ground train with the app suspended, or a
-        // subway under ground).
-        if let line = context.transit?.line(connecting: start, end, within: 300) { return line.kind.mode }
+        // Both ends at stations of one bundled line: that line's kind (an above-ground train with the app
+        // suspended, or a subway under ground).
+        if let line = context.transit?.line(connecting: start, end, within: 350) { return line.kind.mode }
         if context.nearStation(start, within: 250), context.nearStation(end, within: 250) { return .subway }
         return nil
     }
 
-    /// The best guess for a silence covered faster than walking that `silentMode` could not place: a line that
-    /// joins both ends, else unknown (shown as an estimated "Trip").
+    /// The best guess for a silence covered faster than walking that `silentMode` could not place: a line with
+    /// stations at both ends, else unknown (shown as an estimated "Trip").
     static func impliedMode(distance: Double, duration: TimeInterval, start: GeoPoint, end: GeoPoint,
                             context: ClassifierContext) -> TransportMode {
         guard duration > 0 else { return .unknown }
@@ -243,7 +246,10 @@ enum ActivityClassifier {
         let movingVehicle = Stats.trapezoid(v, 2.9, 6.0, 49, 85)
         let routeCarry = routeAuto * (1 - activeFoot) * (v < 0.9 ? 1.2 : 0.42)
         let carry = max(1.25 * auto, routeCarry) * Stats.trapezoid(broadSpeed, 1.1, 3, 89, 130)
-        let vehicle = max(movingVehicle, carry) * (1 + 1.8 * auto)
+        // A long crawl in a jam: slow for minutes, so nothing nearby moves fast enough to carry it, but
+        // CoreMotion is sure it is a vehicle, here and around.
+        let jam = 0.6 * auto * routeAuto * Stats.trapezoid(broadSpeed, -1, 0, 1.1, 3)
+        let vehicle = max(movingVehicle, carry, jam) * (1 + 1.8 * auto)
         let expressway = Stats.trapezoid(r.p95Speed, 16, 23, 40, 66)
         let trafficJitter = Stats.clamp((r.accelerationJitter - 0.45) / 0.6, 0, 1)
         s[.driving] = vehicle * (0.78 + 0.55 * expressway + 0.55 * trafficJitter + 2.8 * r.hardAccelerationShare)

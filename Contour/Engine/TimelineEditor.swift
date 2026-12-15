@@ -351,7 +351,7 @@ struct TimelineEditor {
         }
         context.delete(other)
         keep.stats = ItemStats.compute(samples: keep.sortedSamples.map(\.geoSample), start: keep.startDate,
-                                       end: keep.endDate)
+                                       end: keep.endDate, isVisit: keep.isVisit)
     }
 
     private func leadIn(for item: TimelineItem) -> GeoPoint? {
