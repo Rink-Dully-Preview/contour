@@ -1,17 +1,27 @@
 import CoreLocation
 import CoreMotion
+import SwiftData
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Recording, permissions, place naming (with the optional Google key), export and demo data.
+/// The pages Settings pushes.
+enum SettingsPage: Hashable {
+    case developer, learnedRoutes, namingLog
+}
+
+/// Recording, permissions, place naming (with the optional Google key), import, export and demo data, as the app's
+/// own dark cards. Anything that stops recording is listed first with the one action that fixes it; the developer
+/// tools sit on their own page at the bottom.
 struct SettingsView: View {
     @Bindable var ui: TimelineUIState
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var path: [SettingsPage] = []
     @State private var googleKey = ""
     @State private var confirmRebuild = false
     @State private var rebuildMessage: String?
+    @State private var rebuildFailed = false
     @State private var keyError: String?
     @State private var hasGoogleKey = KeychainStore.googlePlacesKey != nil
     @State private var shareURLs: [URL] = []
@@ -20,116 +30,154 @@ struct SettingsView: View {
     @State private var frequency: Exporter.Frequency = .off
     @State private var folderName: String?
     @State private var message: String?
+    @State private var messageIsError = false
     @AppStorage("ContourExportError") private var exportError = ""
     @State private var pickImport = false
+    @Query private var routes: [LearnedRoute]
 
     var body: some View {
-        NavigationStack {
-            Form {
+        NavigationStack(path: $path) {
+            SettingsScroll {
+                attention
                 recording
-                permissions
+                dataSources
                 naming
                 importing
                 export
                 timeline
-                LearnedRoutesSection()
-                DebugSection(ui: ui)
+                more
                 demo
-                about
+                Group {
+                    about
+                    developer
+                }
             }
-            .scrollContentBackground(.hidden)
-            .background(Color.black)
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .settingsPage("Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button { dismiss() } label: {
+                        Text("Done").font(Theme.sans(16, .semibold)).foregroundStyle(Theme.accent)
+                    }
+                }
+            }
+            .navigationDestination(for: SettingsPage.self) { page in
+                switch page {
+                case .developer: DeveloperSettingsView(ui: ui)
+                case .learnedRoutes: LearnedRoutesView()
+                case .namingLog: NamingLogView()
                 }
             }
             .sheet(isPresented: $showShare) { ActivityView(items: shareURLs) }
             .fileImporter(isPresented: $pickFolder, allowedContentTypes: [.folder]) { result in
-                if case let .success(url) = result {
-                    do {
-                        try model.exporter.setFolder(url)
-                        folderName = model.exporter.folderName
-                    } catch {
-                        message = "Could not keep access to that folder."
-                    }
-                }
+                if case let .success(url) = result { setFolder(url) }
             }
-            .onAppear {
-                frequency = model.exporter.frequency
-                folderName = model.exporter.folderName
-            }
+            .onAppear(perform: setUp)
         }
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
     }
 
-    // MARK: Sections
+    private func setUp() {
+        frequency = model.exporter.frequency
+        folderName = model.exporter.folderName
+        // The "developer" screenshot opens that page.
+        if model.launchScreen == "developer" && path.isEmpty { path = [.developer] }
+    }
+
+    // MARK: Needs attention
+
+    private var needsAttention: Bool {
+        model.storageError != nil || model.authorization != .authorizedAlways
+            || (model.reducedAccuracy && model.location.isAuthorized)
+    }
+
+    /// What stops or limits recording, each with the one action that fixes it.
+    @ViewBuilder private var attention: some View {
+        if needsAttention {
+            CardSection(title: "Needs attention") {
+                if model.storageError != nil {
+                    CardStatusRow(symbol: "externaldrive.badge.exclamationmark", title: "Timeline storage unavailable",
+                                  detail: "Recording and changes are paused until the store opens again.",
+                                  actionTitle: "Retry") { model.retryStorage() }
+                }
+                locationStatus
+                if model.reducedAccuracy && model.location.isAuthorized {
+                    CardStatusRow(symbol: "location.slash", title: "Recording paused · Precise Location is off",
+                                  detail: "Contour needs exact positions to draw routes and recognise places.",
+                                  actionTitle: "Open iOS Settings", action: openSystemSettings)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var locationStatus: some View {
+        switch model.authorization {
+        case .denied, .restricted:
+            CardStatusRow(symbol: "location.slash", title: "Location access is off",
+                          detail: "Contour can't record where you go until location is allowed.",
+                          actionTitle: "Open iOS Settings", action: openSystemSettings)
+        case .notDetermined:
+            CardStatusRow(symbol: "location", title: "Location not allowed yet",
+                          detail: "Contour records your visits and trips with your location.",
+                          actionTitle: "Allow location") { model.requestLocationAccess() }
+        case .authorizedWhenInUse:
+            CardStatusRow(symbol: "location", title: "Allow Always",
+                          detail: "With location only while using the app, recording stops when iOS closes Contour.",
+                          actionTitle: "Open iOS Settings", action: openSystemSettings)
+        default:
+            EmptyView()
+        }
+    }
+
+    // MARK: Recording and sources
 
     private var recording: some View {
-        Section {
-            Toggle("Record timeline", isOn: Binding(get: { model.trackingEnabled }, set: { model.setTracking($0) }))
+        CardSection(title: "Recording",
+                    footer: "GPS works hard only while you move. When you stay put, Contour sleeps and lets iOS wake it with visit and significant-change events.") {
+            CardToggleRow(title: "Record timeline",
+                          detail: model.isDemo ? "Paused while demo data is on" : nil,
+                          isOn: Binding(get: { model.trackingEnabled }, set: { model.setTracking($0) }))
                 .disabled(model.isDemo)
-            row("Power engine", model.live.isTracking ? model.live.powerState.title : "Off")
-        } header: {
-            label("Recording")
-        } footer: {
-            Text("GPS works hard only while you move. When you stay put, Contour sleeps and lets iOS wake it with visit and significant-change events.")
+            CardDivider()
+            CardValueRow(title: "Recording now", value: model.live.isTracking ? model.live.powerState.title : "Off")
         }
     }
 
-    private var permissions: some View {
-        Section {
-            HStack {
-                Text("Location")
-                Spacer()
-                Text(locationText).font(Theme.num(12)).foregroundStyle(Theme.secondary)
-                if model.authorization != .authorizedAlways {
-                    Button(model.authorization == .denied ? "Settings" : "Allow") {
-                        if model.authorization == .denied || model.authorization == .restricted {
-                            openSystemSettings()
-                        } else {
-                            model.requestLocationAccess()
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            if model.reducedAccuracy && model.location.isAuthorized {
-                Button("Recording paused · Enable Precise Location") { openSystemSettings() }
-            }
-            if model.authorization == .authorizedWhenInUse {
-                Button("Allow Always in Settings to resume after iOS closes Contour") { openSystemSettings() }
-            }
-            row("Motion & fitness", motionText)
-            HStack {
-                Text("Photos")
-                Spacer()
-                if model.photosAuthorized {
-                    Text("Connected").font(Theme.num(12)).foregroundStyle(Theme.secondary)
-                } else {
-                    Button("Connect") { Task { await model.requestPhotos() } }.buttonStyle(.bordered)
-                }
-            }
-            HStack {
-                Text("Health")
-                Spacer()
-                if model.healthConnected {
-                    Text("Connected").font(Theme.num(12)).foregroundStyle(Theme.secondary)
-                } else {
-                    Button("Connect") { Task { await model.requestHealth() } }
-                        .buttonStyle(.bordered)
-                        .disabled(!HealthService.isAvailable)
-                }
-            }
-        } header: {
-            label("Data sources")
-        } footer: {
-            Text("Your timeline is stored on this iPhone. Apple Maps and Apple’s geocoder receive coordinates to name places. Exports go wherever you send them.")
+    private var dataSources: some View {
+        CardSection(title: "Data sources",
+                    footer: "Your timeline is stored on this iPhone. Apple Maps and Apple’s geocoder receive coordinates to name places. Exports go wherever you send them.") {
+            CardValueRow(title: "Location", value: locationText, symbol: "location")
+            CardDivider(inset: 52)
+            CardValueRow(title: "Motion & fitness", value: motionText, symbol: "figure.walk")
+            CardDivider(inset: 52)
+            photosRow
+            CardDivider(inset: 52)
+            healthRow
         }
     }
+
+    @ViewBuilder private var photosRow: some View {
+        if model.photosAuthorized {
+            CardValueRow(title: "Photos", value: "Connected", symbol: "photo.on.rectangle")
+        } else {
+            CardButtonRow(title: "Connect Photos", detail: "Shows the photos you took on each visit and trip",
+                          symbol: "photo.on.rectangle") { Task { await model.requestPhotos() } }
+        }
+    }
+
+    @ViewBuilder private var healthRow: some View {
+        if model.healthConnected {
+            CardValueRow(title: "Health", value: "Connected", symbol: "heart")
+        } else {
+            CardButtonRow(title: "Connect Health",
+                          detail: HealthService.isAvailable ? "Adds steps, heart rate and energy to visits and trips"
+                                                            : "Health isn't available on this device",
+                          symbol: "heart") { Task { await model.requestHealth() } }
+                .disabled(!HealthService.isAvailable)
+        }
+    }
+
+    // MARK: Place names
 
     private func updateKey(_ key: String?) {
         do {
@@ -142,122 +190,52 @@ struct SettingsView: View {
         }
     }
 
+    private var trimmedKey: String { googleKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var naming: some View {
-        Section {
+        CardSection(title: "Place names",
+                    footer: "Adding a key sends stop coordinates to Google Places for naming. Your key is stored in the Keychain.") {
             if hasGoogleKey {
-                HStack {
-                    Text("Google Places key")
-                    Spacer()
-                    Text("Saved on this iPhone").font(Theme.num(11)).foregroundStyle(Theme.secondary)
-                }
-                Button("Remove key", role: .destructive) {
-                    updateKey(nil)
-                }
+                CardValueRow(title: "Google Places key", value: "Saved on this iPhone")
+                CardDivider()
+                CardButtonRow(title: "Remove key", role: .destructive) { updateKey(nil) }
             } else {
-                SecureField("Google Places API key (optional)", text: $googleKey)
+                SecureField("", text: $googleKey,
+                            prompt: Text("Google Places API key (optional)").foregroundStyle(Theme.tertiary))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .font(Theme.num(13))
-                Button("Save key") {
-                    let trimmed = googleKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    updateKey(trimmed)
-                }
-                .disabled(googleKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .font(Theme.num(15))
+                    .foregroundStyle(Theme.primary)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 50)
+                CardDivider()
+                CardButtonRow(title: "Save key") { updateKey(trimmedKey) }
+                    .disabled(trimmedKey.isEmpty)
             }
-            if let keyError { Text(keyError).foregroundStyle(.red) }
-        } header: {
-            label("Place names")
-        } footer: {
-            Text("Adding a key sends stop coordinates to Google Places for naming. Your key is stored in the Keychain.")
+            if let keyError { CardMessage(text: keyError, isError: true) }
         }
     }
 
-    private var export: some View {
-        Section {
-            Button("Export this day (JSON + GPX)") { share(from: ui.day, days: 1) }
-            Button("Export last 30 days") {
-                share(from: Calendar.current.date(byAdding: .day, value: -29, to: Calendar.current.startOfDay(for: Date())) ?? Date(), days: 30)
-            }
-            Picker("Automatic export", selection: $frequency) {
-                ForEach(Exporter.Frequency.allCases) { Text($0.title).tag($0) }
-            }
-            .onChange(of: frequency) { _, f in model.exporter.frequency = f }
-            Button(folderName.map { "Folder: \($0)" } ?? "Choose folder (iCloud Drive…)") { pickFolder = true }
-            if folderName != nil {
-                Button("Use app Documents instead", role: .destructive) {
-                    model.exporter.clearFolder()
-                    folderName = nil
-                }
-            }
-            Button("Export now") {
-                Task {
-                    let urls = await model.exporter.runScheduledExportIfDue(force: true)
-                    message = urls.isEmpty ? "Nothing was written." : "Wrote \(urls.map(\.lastPathComponent).joined(separator: ", "))"
-                }
-            }
-            .disabled(model.isDemo)
-            if !exportError.isEmpty { Text(exportError).foregroundStyle(.red) }
-            if let last = model.exporter.lastExport {
-                row("Last export", last.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
-            }
-            if let message {
-                Text(message).font(Theme.num(11)).foregroundStyle(Theme.secondary)
-            }
-        } header: {
-            label("Export")
-        } footer: {
-            Text("Scheduled exports run when Contour wakes in the background. Pick a folder in iCloud Drive to keep a copy there.")
-        }
-    }
-
-    private func rebuildDay() {
-        do {
-            let rebuilt = try model.editor.rebuild(day: ui.day, context: model.classifierContext())
-            rebuildMessage = rebuilt.isEmpty ? "No complete recordings to rebuild." : "Rebuilt \(rebuilt.count) items."
-            Task { await model.enrich(rebuilt) }
-        } catch {
-            rebuildMessage = "Could not rebuild the day. \(error.localizedDescription)"
-        }
-    }
-
-    private var timeline: some View {
-        Section {
-            Button("Rebuild this day") { confirmRebuild = true }
-                .disabled(model.isDemo || model.importer.isRunning)
-                .confirmationDialog("Replace this day’s unedited recordings from their fixes?",
-                                    isPresented: $confirmRebuild, titleVisibility: .visible) {
-                    Button("Rebuild this day", role: .destructive) { rebuildDay() }
-                }
-            if let rebuildMessage { Text(rebuildMessage).font(Theme.num(11)).foregroundStyle(Theme.secondary) }
-        } header: {
-            label("Timeline")
-        } footer: {
-            Text("Re-runs visit and trip detection for the selected day from its recorded fixes. Items you edited are kept.")
-        }
-    }
+    // MARK: Import
 
     private var importing: some View {
-        Section {
-            Button {
-                pickImport = true
-            } label: {
-                Label("Import Google Timeline", systemImage: "square.and.arrow.down")
-            }
-            .disabled(model.isDemo || model.importer.isRunning)
-            // Its own view: two file importers on one view would cancel each other out.
-            .fileImporter(isPresented: $pickImport, allowedContentTypes: [.json, .folder],
-                          allowsMultipleSelection: true) { result in
-                if case let .success(urls) = result { model.importer.start(urls, model: model) }
-            }
+        CardSection(title: "Import", footer: importFooter) {
+            CardButtonRow(title: "Import Google Timeline", detail: "Location history exported from Google Maps",
+                          symbol: "square.and.arrow.down") { pickImport = true }
+                .disabled(model.isDemo || model.importer.isRunning)
+                // Its own view: two file importers on one view would cancel each other out.
+                .fileImporter(isPresented: $pickImport, allowedContentTypes: [.json, .folder],
+                              allowsMultipleSelection: true) { result in
+                    if case let .success(urls) = result { model.importer.start(urls, model: model) }
+                }
             importStatus
-        } header: {
-            label("Import")
-        } footer: {
-            Text(model.isDemo
-                 ? "Turn off demo data to import into your own timeline."
-                 : "In Google Maps on your phone, open Settings and choose Export Timeline data (under Personal content on iPhone, Location & privacy on Android), then pick the file here. Google Takeout's Records.json or its Semantic Location History folder work too. Anything that overlaps your own recordings is skipped.")
         }
+    }
+
+    private var importFooter: String {
+        model.isDemo
+            ? "Turn off demo data to import into your own timeline."
+            : "In Google Maps on your phone, open Settings and choose Export Timeline data (under Personal content on iPhone, Location & privacy on Android), then pick the file here. Google Takeout's Records.json or its Semantic Location History folder work too. Anything that overlaps your own recordings is skipped."
     }
 
     @ViewBuilder private var importStatus: some View {
@@ -265,15 +243,17 @@ struct SettingsView: View {
         case .idle:
             EmptyView()
         case let .reading(fraction):
-            ProgressView(value: fraction) { Text("Reading the export").font(Theme.sans(13)) }
+            ImportProgressRow(title: "Reading the export", fraction: fraction)
         case .sorting:
-            ProgressView { Text("Working out visits and trips").font(Theme.sans(13)) }
+            ImportProgressRow(title: "Working out visits and trips", fraction: nil)
         case let .saving(fraction):
-            ProgressView(value: fraction) { Text("Adding to your timeline").font(Theme.sans(13)) }
+            ImportProgressRow(title: "Adding to your timeline", fraction: fraction)
         case let .done(summary):
-            Text(Self.describe(summary)).font(Theme.sans(13)).foregroundStyle(Theme.secondary)
+            CardDivider()
+            CardMessage(text: Self.describe(summary))
         case let .failed(reason):
-            Text(reason).font(Theme.sans(13)).foregroundStyle(Color(hex: 0xF87171))
+            CardDivider()
+            CardMessage(text: reason, isError: true)
         }
     }
 
@@ -291,48 +271,170 @@ struct SettingsView: View {
         return text
     }
 
+    // MARK: Export
+
+    /// "Sunday 13 December": the day the timeline shows, which is what the day actions use.
+    private var dayLabel: String { ui.day.formatted(.dateTime.weekday(.wide).day().month(.wide)) }
+
+    private var monthStart: Date {
+        Calendar.current.date(byAdding: .day, value: -29, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+    }
+
+    private var export: some View {
+        CardSection(title: "Export",
+                    footer: "Shared files open the share sheet: save them to Files, AirDrop them or send them. Automatic exports run when Contour wakes in the background and write the same two files into the folder you pick.") {
+            CardButtonRow(title: "Share \(dayLabel)", detail: "That day's visits, trips and routes as JSON and GPX",
+                          symbol: "square.and.arrow.up") { share(from: ui.day, days: 1) }
+            CardDivider(inset: 52)
+            CardButtonRow(title: "Share the last 30 days", detail: "Since \(monthStart.formatted(.dateTime.day().month(.wide))), as JSON and GPX",
+                          symbol: "square.and.arrow.up.on.square") { share(from: monthStart, days: 30) }
+            CardDivider(inset: 52)
+            frequencyMenu
+            CardDivider(inset: 52)
+            folderRows
+            CardButtonRow(title: "Export now", detail: "Writes everything since the last export into the folder",
+                          symbol: "arrow.down.doc") { exportNow() }
+                .disabled(model.isDemo)
+            exportMessages
+        }
+    }
+
+    private var frequencyMenu: some View {
+        Menu {
+            Picker("Automatic export", selection: $frequency) {
+                ForEach(Exporter.Frequency.allCases) { Text($0.title).tag($0) }
+            }
+        } label: {
+            CardRowLabel(title: "Automatic export", symbol: "clock.arrow.circlepath", value: frequency.title)
+        }
+        .buttonStyle(CardRowStyle())
+        .onChange(of: frequency) { _, f in model.exporter.frequency = f }
+    }
+
+    @ViewBuilder private var folderRows: some View {
+        CardButtonRow(title: folderName.map { "Folder: \($0)" } ?? "Choose a folder",
+                      detail: folderName == nil ? "Automatic exports go to Contour's own folder in Files" : nil,
+                      symbol: "folder") { pickFolder = true }
+        CardDivider(inset: 52)
+        if folderName != nil {
+            CardButtonRow(title: "Use Contour's own folder", symbol: "folder.badge.minus") {
+                model.exporter.clearFolder()
+                folderName = nil
+            }
+            CardDivider(inset: 52)
+        }
+    }
+
+    @ViewBuilder private var exportMessages: some View {
+        if let last = model.exporter.lastExport {
+            CardDivider()
+            CardValueRow(title: "Last export", value: last.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+        }
+        if !exportError.isEmpty { CardMessage(text: exportError, isError: true) }
+        if let message { CardMessage(text: message, isError: messageIsError) }
+    }
+
+    private func setFolder(_ url: URL) {
+        do {
+            try model.exporter.setFolder(url)
+            folderName = model.exporter.folderName
+        } catch {
+            show("Could not keep access to that folder.", error: true)
+        }
+    }
+
+    private func exportNow() {
+        Task {
+            let urls = await model.exporter.runScheduledExportIfDue(force: true)
+            show(urls.isEmpty ? "Nothing was written." : "Wrote \(urls.map(\.lastPathComponent).joined(separator: ", "))",
+                 error: urls.isEmpty)
+        }
+    }
+
+    private func show(_ text: String, error: Bool) {
+        message = text
+        messageIsError = error
+    }
+
+    // MARK: Timeline
+
+    private func rebuildDay() {
+        do {
+            let rebuilt = try model.editor.rebuild(day: ui.day, context: model.classifierContext())
+            rebuildMessage = rebuilt.isEmpty ? "No complete recordings to rebuild." : "Rebuilt \(rebuilt.count) items."
+            rebuildFailed = false
+            Task { await model.enrich(rebuilt) }
+        } catch {
+            rebuildMessage = "Could not rebuild the day. \(error.localizedDescription)"
+            rebuildFailed = true
+        }
+    }
+
+    private var timeline: some View {
+        CardSection(title: "Timeline") {
+            CardButtonRow(title: "Rebuild \(dayLabel)",
+                          detail: "Works out the day's visits and trips again from the recorded points. Your edits are kept.",
+                          symbol: "arrow.clockwise") { confirmRebuild = true }
+                .disabled(model.isDemo || model.importer.isRunning)
+                .confirmationDialog("Rebuild \(dayLabel)?", isPresented: $confirmRebuild, titleVisibility: .visible) {
+                    Button("Rebuild", role: .destructive) { rebuildDay() }
+                } message: {
+                    Text("Unedited visits and trips are replaced by a fresh detection from their recorded points.")
+                }
+            if let rebuildMessage { CardMessage(text: rebuildMessage, isError: rebuildFailed) }
+        }
+    }
+
+    private var more: some View {
+        CardSection {
+            NavigationLink(value: SettingsPage.learnedRoutes) {
+                CardRowLabel(title: "Learned routes", detail: "Trips whose mode you corrected",
+                             symbol: "point.topleft.down.to.point.bottomright.curvepath", chevron: true,
+                             value: routes.isEmpty ? nil : "\(routes.count)")
+            }
+            .buttonStyle(CardRowStyle())
+        }
+    }
+
+    // MARK: Demo, about, developer
+
     private var demo: some View {
-        Section {
-            Toggle("Demo data", isOn: Binding(get: { model.isDemo }, set: { on in
+        CardSection(title: "Demo",
+                    footer: "Shows synthetic days around Shibuya, Shinjuku, Yoyogi Park, Roppongi and a ski day at Happo-one, in a separate in-memory store. Recording pauses until you turn off demo data or relaunch Contour.") {
+            CardToggleRow(title: "Demo data", isOn: Binding(get: { model.isDemo }, set: { on in
                 dismiss()
                 model.setDemo(on)
             }))
             .disabled(model.importer.isRunning)
-        } header: {
-            label("Demo")
-        } footer: {
-            Text("Shows synthetic days around Shibuya, Shinjuku, Yoyogi Park, Roppongi and a ski day at Happo-one, in a separate in-memory store. Recording pauses until you turn off demo data or relaunch Contour.")
         }
     }
 
     private var about: some View {
-        Section {
-            row("Version", Bundle.main.shortVersion)
-            row("Store", model.storageError != nil ? "Unavailable" : model.isDemo ? "Demo (memory)" : "On device")
-        } header: {
-            label("About")
+        CardSection(title: "About") {
+            CardValueRow(title: "Version", value: Bundle.main.shortVersion)
+            CardDivider()
+            CardValueRow(title: "Store",
+                         value: model.storageError != nil ? "Unavailable" : model.isDemo ? "Demo, in memory" : "On this iPhone")
+        }
+    }
+
+    private var developer: some View {
+        CardSection {
+            NavigationLink(value: SettingsPage.developer) {
+                CardRowLabel(title: "Developer", detail: "Raw samples, engine replay and the naming log",
+                             symbol: "wrench.and.screwdriver", chevron: true)
+            }
+            .buttonStyle(CardRowStyle())
         }
     }
 
     // MARK: Helpers
 
-    private func label(_ text: String) -> some View {
-        Text(text).font(Theme.sans(13, .semibold)).textCase(nil)
-    }
-
-    private func row(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(value).font(Theme.num(12)).foregroundStyle(Theme.secondary)
-        }
-    }
-
     private var locationText: String {
         switch model.authorization {
         case .authorizedAlways: return "Always"
         case .authorizedWhenInUse: return "While using"
-        case .denied: return "Denied"
+        case .denied: return "Off"
         case .restricted: return "Restricted"
         default: return "Not asked"
         }
@@ -342,7 +444,7 @@ struct SettingsView: View {
         guard MotionEngine.isActivityAvailable else { return "Unavailable" }
         switch MotionEngine.authorization {
         case .authorized: return "Allowed"
-        case .denied: return "Denied"
+        case .denied: return "Off"
         case .restricted: return "Restricted"
         default: return "Asked when recording starts"
         }
@@ -355,12 +457,65 @@ struct SettingsView: View {
             shareURLs = try model.exporter.shareableFiles(from: begin, to: end)
             showShare = true
         } catch {
-            message = "Export failed: \(error.localizedDescription)"
+            show("Export failed. \(error.localizedDescription)", error: true)
         }
     }
 
     private func openSystemSettings() {
         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+}
+
+/// A settings page's scrolling column of cards on the sheet colour.
+struct SettingsScroll<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 26) { content() }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 40)
+        }
+        .scrollIndicators(.hidden)
+        .background(Theme.sheet)
+    }
+}
+
+/// An import step with its progress bar, on the import card.
+private struct ImportProgressRow: View {
+    let title: String
+    let fraction: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(Theme.sans(13)).foregroundStyle(Theme.secondary)
+            if let fraction {
+                ProgressView(value: fraction).tint(Theme.accent)
+            } else {
+                ProgressView().tint(Theme.secondary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+}
+
+extension View {
+    /// The navigation bar of a settings page: the sheet colour, the title in Red Hat Display, and a back button
+    /// that is only a chevron (no system-font title).
+    func settingsPage(_ title: String) -> some View {
+        self
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(title).font(Theme.display(17, .semibold)).foregroundStyle(Theme.primary)
+                }
+            }
+            .toolbarBackground(Theme.sheet, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarRole(.editor)
     }
 }
 

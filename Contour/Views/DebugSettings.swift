@@ -14,9 +14,10 @@ struct ReplayReport: Identifiable {
     var text: String { TraceReplay.describe(replayed, timeZone: timeZone) }
 }
 
-/// Settings → Debug: export the raw fixes of a day as JSON, replay a day or a trace file through the engine the
-/// way the live recorder runs, and see why places went unnamed. Everything stays on the phone unless shared.
-struct DebugSection: View {
+/// Settings → Developer: export the raw fixes of a day as JSON (the owner sends these to reproduce a bug), replay a
+/// day or a trace file through the engine the way the live recorder runs, and see why places went unnamed.
+/// Everything stays on the phone unless shared.
+struct DeveloperSettingsView: View {
     @Bindable var ui: TimelineUIState
     @Environment(AppModel.self) private var model
     @State private var shareURL: URL?
@@ -25,40 +26,16 @@ struct DebugSection: View {
     @State private var working = false
     @State private var problem: String?
 
+    /// "Sunday 13 December": the day the timeline shows.
+    private var dayLabel: String { ui.day.formatted(.dateTime.weekday(.wide).day().month(.wide)) }
+
     var body: some View {
-        Section {
-            Button("Export Raw Samples (JSON), this day") { export(days: 1) }
-            Button("Export Raw Samples (JSON), last 7 days") { export(days: 7) }
-            Button("Replay this day through the engine") { replayDay() }
-                .disabled(working)
-            Button("Replay a trace file…") { pickTrace = true }
-                .disabled(working)
-                .fileImporter(isPresented: $pickTrace, allowedContentTypes: [.json]) { result in
-                    if case let .success(url) = result { replayFile(url) }
-                }
-            NavigationLink {
-                NamingLogView()
-            } label: {
-                HStack {
-                    Text("Naming log")
-                    Spacer()
-                    Text("\(model.namer.log.count)").font(Theme.num(12)).foregroundStyle(Theme.secondary)
-                }
-            }
-            if working {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Replaying…").font(Theme.sans(13)).foregroundStyle(Theme.secondary)
-                }
-            }
-            if let problem {
-                Text(problem).font(Theme.sans(13)).foregroundStyle(Color(hex: 0xF87171))
-            }
-        } header: {
-            Text("Debug").font(Theme.sans(13, .semibold)).textCase(nil)
-        } footer: {
-            Text("Raw samples are the stored fixes with their exact coordinates, for replaying a bug through the engine (swift test --filter TraceReplay). Share them only with someone you trust. A replay re-runs visit and trip detection the way the live recorder does and lists ghost trips, split visits and long slow trips; it changes nothing.")
+        SettingsScroll {
+            rawSamples
+            replay
+            naming
         }
+        .settingsPage("Developer")
         .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let url = shareURL { ActivityView(items: [url]) }
         }
@@ -66,6 +43,54 @@ struct DebugSection: View {
             TraceReplaySheet(report: report)
                 .presentationDetents([.large])
                 .presentationBackground(Theme.sheet)
+        }
+    }
+
+    private var rawSamples: some View {
+        CardSection(title: "Raw samples",
+                    footer: "Every stored fix with its exact coordinates, accuracy and speed, as one JSON file for replaying a bug through the engine (swift test --filter TraceReplay). Share it only with someone you trust.") {
+            CardButtonRow(title: "Export \(dayLabel)", detail: "Raw samples of that day, JSON",
+                          symbol: "square.and.arrow.up") { export(days: 1) }
+            CardDivider(inset: 52)
+            CardButtonRow(title: "Export 7 days to \(dayLabel)", detail: "Raw samples of the week ending that day, JSON",
+                          symbol: "square.and.arrow.up.on.square") { export(days: 7) }
+        }
+    }
+
+    private var replay: some View {
+        CardSection(title: "Engine replay",
+                    footer: "A replay re-runs visit and trip detection the way the live recorder does and lists ghost trips, split visits and long slow trips. It changes nothing.") {
+            CardButtonRow(title: "Replay \(dayLabel)", detail: "From this phone's stored fixes",
+                          symbol: "play") { replayDay() }
+                .disabled(working)
+            CardDivider(inset: 52)
+            CardButtonRow(title: "Replay a trace file", detail: "A raw samples JSON from this or another phone",
+                          symbol: "doc") { pickTrace = true }
+                .disabled(working)
+                .fileImporter(isPresented: $pickTrace, allowedContentTypes: [.json]) { result in
+                    if case let .success(url) = result { replayFile(url) }
+                }
+            if working {
+                CardDivider()
+                HStack(spacing: 10) {
+                    ProgressView().tint(Theme.secondary)
+                    Text("Replaying…").font(Theme.sans(13)).foregroundStyle(Theme.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            if let problem { CardMessage(text: problem, isError: true) }
+        }
+    }
+
+    private var naming: some View {
+        CardSection(title: "Place naming") {
+            NavigationLink(value: SettingsPage.namingLog) {
+                CardRowLabel(title: "Naming log", detail: "Why visits went unnamed, newest first",
+                             symbol: "text.magnifyingglass", chevron: true, value: "\(model.namer.log.count)")
+            }
+            .buttonStyle(CardRowStyle())
         }
     }
 
@@ -178,14 +203,17 @@ struct TraceReplaySheet: View {
                 .padding(18)
             }
             .background(Theme.sheet)
-            .navigationTitle(report.title)
-            .navigationBarTitleDisplayMode(.inline)
+            .settingsPage(report.title)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: { Text("Done").font(Theme.sans(16, .semibold)) }
+                }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Copy") {
+                    Button {
                         let findings = report.findings.map(\.description).joined(separator: "\n")
                         UIPasteboard.general.string = findings + (findings.isEmpty ? "" : "\n\n") + report.text
+                    } label: {
+                        Text("Copy").font(Theme.sans(16, .medium))
                     }
                 }
             }
@@ -210,66 +238,96 @@ struct NamingLogView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        List {
-            if model.namer.log.isEmpty {
-                Text("No naming problems since the app started.")
-                    .font(Theme.sans(13)).foregroundStyle(Theme.secondary)
-            }
-            ForEach(model.namer.log) { entry in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.message).font(Theme.sans(13))
-                    Text(entry.date.formatted(date: .abbreviated, time: .shortened))
-                        .font(Theme.num(11)).foregroundStyle(Theme.tertiary)
+        SettingsScroll {
+            CardSection {
+                if model.namer.log.isEmpty {
+                    CardMessage(text: "No naming problems since the app started.")
+                }
+                ForEach(Array(model.namer.log.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 { CardDivider() }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.message).font(Theme.sans(14)).foregroundStyle(Theme.primary)
+                        Text(entry.date.formatted(date: .abbreviated, time: .shortened))
+                            .font(Theme.num(12)).foregroundStyle(Theme.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.black)
-        .navigationTitle("Naming log")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsPage("Naming log")
     }
 }
 
 /// Settings → Learned routes: the corrections route memory keeps, and a way to forget a wrong one.
-struct LearnedRoutesSection: View {
+struct LearnedRoutesView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmForget = false
     @Query(sort: \LearnedRoute.lastUsed, order: .reverse) private var routes: [LearnedRoute]
 
     var body: some View {
-        Section {
-            if routes.isEmpty {
-                Text("Nothing learned yet.").font(Theme.sans(13)).foregroundStyle(Theme.secondary)
-            }
-            ForEach(routes) { route in
-                HStack(spacing: 12) {
-                    Image(systemName: route.mode.symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(route.mode.color)
-                        .frame(width: 22)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(route.label ?? "\(route.mode.title), \(Format.distance(route.distance))")
-                            .font(Theme.sans(14, .semibold))
-                            .lineLimit(1)
-                        Text("\(route.mode.title) · \(route.hitCount)× · \(route.lastUsed.formatted(date: .abbreviated, time: .omitted))")
-                            .font(Theme.num(11))
-                            .foregroundStyle(Theme.tertiary)
-                    }
+        SettingsScroll {
+            CardSection(footer: "When you fix a trip's mode, Contour remembers that route in both directions, on this phone only, and classifies it the same way next time. Old ones fade on their own.") {
+                if routes.isEmpty {
+                    CardMessage(text: "Nothing learned yet.")
+                }
+                ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
+                    if index > 0 { CardDivider(inset: 52) }
+                    LearnedRouteRow(route: route) { model.routes.forget(route) }
                 }
             }
-            .onDelete { offsets in
-                for i in offsets { model.routes.forget(routes[i]) }
-            }
             if !routes.isEmpty {
-                Button("Forget all learned routes", role: .destructive) { confirmForget = true }
-                    .confirmationDialog("Forget all learned routes?", isPresented: $confirmForget, titleVisibility: .visible) {
-                        Button("Forget all routes", role: .destructive) { model.routes.forgetAll() }
+                CardSection {
+                    CardButtonRow(title: "Forget all learned routes", symbol: "trash", role: .destructive) {
+                        confirmForget = true
                     }
+                }
+                .confirmationDialog("Forget all learned routes?", isPresented: $confirmForget, titleVisibility: .visible) {
+                    Button("Forget all", role: .destructive) { model.routes.forgetAll() }
+                } message: {
+                    Text("Trips on these routes go back to being classified from scratch.")
+                }
             }
-        } header: {
-            Text("Learned routes").font(Theme.sans(13, .semibold)).textCase(nil)
-        } footer: {
-            Text("When you fix a trip's mode, Contour remembers that route in both directions, on this phone only, and classifies it the same way next time. Swipe to forget one it learned wrongly; old ones fade on their own.")
         }
+        .settingsPage("Learned routes")
+    }
+}
+
+/// One learned route: its mode, what it is, how often it was used, and a menu to forget it.
+private struct LearnedRouteRow: View {
+    let route: LearnedRoute
+    let onForget: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: route.mode.symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(route.mode.color)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(route.label ?? "\(route.mode.title), \(Format.distance(route.distance))")
+                    .font(Theme.sans(15, .medium))
+                    .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+                Text("\(route.mode.title) · used \(route.hitCount)× · \(route.lastUsed.formatted(date: .abbreviated, time: .omitted))")
+                    .font(Theme.num(12))
+                    .foregroundStyle(Theme.tertiary)
+            }
+            Spacer(minLength: 8)
+            Menu {
+                Button("Forget this route", systemImage: "trash", role: .destructive, action: onForget)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+                    .frame(width: Theme.minTap, height: Theme.minTap)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("More for this route")
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
     }
 }
