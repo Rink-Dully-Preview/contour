@@ -300,7 +300,7 @@ final class AppModel {
         }
     }
 
-    /// Names, photos, health numbers and station lookups for items that just closed.
+    /// A lookup can outlive a store swap or an item deletion.
     private func current(_ item: TimelineItem) -> Bool {
         storageError == nil && !isDemo && item.modelContext === context && !item.isDeleted
     }
@@ -374,7 +374,7 @@ final class AppModel {
         }
     }
 
-    /// Asks again for visits of the last 30 days that still have no name: at most 20 per call, each after a
+    /// Retry recent visits and older imports that already started naming, at most 20 per call, after a
     /// pause that doubles with every attempt (5 min, 10 min, … up to a day), five attempts at most.
     func retryNaming() async {
         guard storageError == nil, !isDemo, !retryingNames else { return }
@@ -385,7 +385,7 @@ final class AppModel {
         let since = now.addingTimeInterval(-30 * 86_400)
         let visitRaw = SegmentDraft.Kind.visit.rawValue
         let descriptor = FetchDescriptor<TimelineItem>(predicate: #Predicate {
-            $0.kindRaw == visitRaw && $0.isClosed == true && $0.startDate > since
+            $0.kindRaw == visitRaw && $0.isClosed == true && ($0.startDate > since || $0.namingFailure != nil)
         }, sortBy: [SortDescriptor(\.startDate, order: .reverse)])
         let due = ((try? context.fetch(descriptor)) ?? []).filter { item in
             guard item.place == nil, item.namingAttempts < 5 else { return false }

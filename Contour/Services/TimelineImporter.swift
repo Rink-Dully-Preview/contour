@@ -82,13 +82,12 @@ final class TimelineImporter {
         }
 
         phase = .sorting
-        let timeZone = TimeZone.current
-        let drafts = await Task.detached(priority: .userInitiated) {
-            GoogleTimelineConverter.drafts(from: data, timeZone: timeZone)
+        let (drafts, skippedActivities) = await Task.detached(priority: .userInitiated) {
+            GoogleTimelineConverter.conversion(from: data)
         }.value
         log.info("import: \(files.count) files, \(drafts.count) items, \(data.warningCount) bad records")
 
-        var summary = Summary(otherFiles: otherFiles, warnings: data.warningCount)
+        var summary = Summary(otherFiles: otherFiles, warnings: data.warningCount + skippedActivities)
         var unnamed: [UUID] = []
         phase = .saving(0)
         do {

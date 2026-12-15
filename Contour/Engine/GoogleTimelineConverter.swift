@@ -42,6 +42,13 @@ enum GoogleTimelineConverter {
     // Google times carry their own offsets. Absolute instants also keep trips intact across local midnight.
     static func drafts(from data: GoogleTimelineData, context: ClassifierContext = ClassifierContext(),
                        timeZone _: TimeZone) -> [ImportedDraft] {
+        conversion(from: data, context: context).drafts
+    }
+
+    /// Keep a count of unusable activities even when the file also contains valid visits or raw fixes.
+    static func conversion(from data: GoogleTimelineData, context: ClassifierContext = ClassifierContext())
+        -> (drafts: [ImportedDraft], skippedActivities: Int) {
+        var skipped = 0
         let raw = data.rawFixes.sorted { $0.timestamp < $1.timestamp }
         let breadcrumbs = data.paths.flatMap { samples(for: $0.points, start: $0.start, end: $0.end) }
             .sorted { $0.timestamp < $1.timestamp }
@@ -82,7 +89,7 @@ enum GoogleTimelineConverter {
                 if let draft = trip(activity, start: start, raw: rawSlice, path: pathSlice, context: context) {
                     result.append(draft)
                 } else {
-                    // An activity with no usable geometry cannot produce a draft.
+                    skipped += 1
                     rawIndex = rawStart
                     pathIndex = pathStart
                     continue
@@ -91,7 +98,7 @@ enum GoogleTimelineConverter {
             coveredUntil = end
         }
         appendUncovered(raw: raw[rawIndex...], path: breadcrumbs[pathIndex...], context: context, to: &result)
-        return result
+        return (result, skipped)
     }
 
     private static func advance(in samples: [GeoSample], from start: Int, through time: Date,

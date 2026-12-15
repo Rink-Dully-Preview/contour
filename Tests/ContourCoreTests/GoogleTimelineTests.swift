@@ -28,6 +28,15 @@ final class GoogleTimelineTests: XCTestCase {
         }
     }
 
+    func testGeometrylessActivityCountsAsSkippedWithValidVisit() {
+        let end = base.addingTimeInterval(600)
+        let data = GoogleTimelineData(visits: [.init(start: base, end: end, center: shibuya)],
+                                      activities: [.init(start: end, end: end.addingTimeInterval(100))])
+        let result = GoogleTimelineConverter.conversion(from: data)
+        XCTAssertEqual(result.drafts.count, 1)
+        XCTAssertEqual(result.skippedActivities, 1)
+    }
+
     func testAndroidDevice() throws {
         let json = data("""
         {"semanticSegments":[
