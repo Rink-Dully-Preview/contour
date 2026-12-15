@@ -1,212 +1,82 @@
 import SwiftData
 import SwiftUI
 
-/// An expanded visit or trip. Its title and card grow out of the timeline row (matched geometry).
+/// An expanded visit or trip. The sheet header carries the way back and the title (`SheetHeader`); this view leads
+/// with a one-line summary, scrolls at every sheet height, and keeps engine diagnostics behind "Details".
 struct ItemDetailView: View {
     @Bindable var ui: TimelineUIState
     let item: TimelineItem
     let items: [TimelineItem]
-    let isSkiDay: Bool
     let ns: Namespace.ID
-    let isFull: Bool
     @Environment(AppModel.self) private var model
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmDelete = false
-    @State private var editUndo: ItemEditUndo?
     @State private var confirmEdit = false
     @State private var mergeTarget: TimelineItem?
+    @State private var showsDetails = false
+    @State private var shareURLs: [URL] = []
+    @State private var exportProblem: String?
 
     private var geometry: RouteGeometry { ui.geometry(for: item) }
     private var index: Int? { items.firstIndex { $0.id == item.id } }
     private var previous: TimelineItem? { index.flatMap { $0 > 0 ? items[$0 - 1] : nil } }
     private var next: TimelineItem? { index.flatMap { $0 + 1 < items.count ? items[$0 + 1] : nil } }
+    private var noun: String { item.isVisit ? "visit" : "trip" }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
-                if item.isTrip {
-                    // The same one-tap strip as the timeline row (issue #4); the full picker stays below.
-                    ModeStrip(ui: ui, item: item)
-                }
-                tripNotes
-                if item.isTrip && geometry.points.count > 2 {
-                    ProfileChartView(ui: ui, geometry: geometry, mode: item.mode)
-                }
-                StatGrid(entries: statEntries)
-                if !item.photoIDs.isEmpty {
-                    PhotoStrip(ids: item.photoIDs, ui: ui, ns: ns)
-                }
-                if item.isVisit, let place = item.place {
-                    placeButton(place)
-                }
-                actions
-                if let undo = editUndo, undo.itemID == item.id {
-                    Button("Undo edit") {
-                        undo.undo(using: model.editor)
-                        editUndo = nil
-                    }
-                    .task(id: undo.id) {
-                        try? await Task.sleep(for: .seconds(8))
-                        if !Task.isCancelled && editUndo?.id == undo.id { editUndo = nil }
-                    }
-                }
-                footer
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 40)
+            content
+                .padding(.horizontal, 18)
+                .padding(.top, 2)
+                .padding(.bottom, 40)
         }
-        .scrollDisabled(!isFull)
         .scrollIndicators(.hidden)
         .background {
             Rectangle().fill(Color.clear).matchedGeometryEffect(id: "card-\(item.id)", in: ns)
         }
-        .alert(item.isVisit ? "Name this place" : "Rename trip", isPresented: $renaming) {
-            TextField("Name", text: $newName)
-            Button("Save") { model.editor.rename(item, to: newName) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(item.isVisit ? "Future visits here will use this name automatically." : "")
+        .modifier(ItemDetailDialogs(item: item, renaming: $renaming, newName: $newName,
+                                    confirmDelete: $confirmDelete, confirmEdit: $confirmEdit,
+                                    mergeTarget: mergeTarget, onDelete: delete, onEdit: performEdit))
+        .sheet(isPresented: Binding(get: { !shareURLs.isEmpty }, set: { if !$0 { shareURLs = [] } })) {
+            ActivityView(items: shareURLs)
         }
-        .confirmationDialog("Delete this \(item.isVisit ? "visit" : "trip") and its location data?",
-                            isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                ui.collapse()
-                ui.selectedID = nil
-                model.editor.delete(item)
-            }
-        }
-        .confirmationDialog(mergeTarget == nil ? "Convert this item?" : "Merge these two items?",
-                            isPresented: $confirmEdit, titleVisibility: .visible) {
-            Button(mergeTarget == nil ? "Convert" : "Merge", role: .destructive) { performEdit() }
-        }
-        .onChange(of: ui.modeUndo?.id) { _, id in if id != nil { editUndo = nil } }
         .task(id: item.id) {
             if item.healthFetchedAt == nil { await model.refreshHealth(for: item) }
         }
     }
 
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ItemSummary(item: item)
+            if item.isTrip {
+                // The same one-tap strip as the timeline row (issue #4).
+                ModeStrip(ui: ui, item: item)
+            }
+            if item.isTrip && geometry.points.count > 2 {
+                ProfileChartView(ui: ui, geometry: geometry, mode: item.mode)
+            }
+            StatGrid(entries: statEntries)
+            if !item.photoIDs.isEmpty {
+                PhotoStrip(ids: item.photoIDs, ui: ui, ns: ns)
+            }
+            if item.isVisit, let place = item.place {
+                placeButton(place)
+            }
+            editSection
+            detailsSection
+        }
+    }
+
     // MARK: Parts
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button { ui.collapse() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
-                        Text("Day").font(Theme.sans(13, .medium))
-                    }
-                    .foregroundStyle(Theme.secondary)
-                    .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                if item.isUserEdited {
-                    Text("Edited").font(Theme.sans(11, .medium)).foregroundStyle(Theme.secondary)
-                }
-            }
-            HStack(alignment: .center, spacing: 10) {
-                if item.isTrip {
-                    ModeGlyph(mode: item.mode, size: 28)
-                } else {
-                    VisitDot(selected: true, size: 10)
-                }
-                Text(item.title)
-                    .font(Theme.sans(26, .semibold))
-                    .foregroundStyle(Theme.primary)
-                    .lineLimit(2)
-                    .matchedGeometryEffect(id: "title-\(item.id)", in: ns, properties: .position)
-            }
-            if let failure = namingFailure {
-                // Why this visit has no name yet (issue #3).
-                Text("Not named yet · \(failure)")
-                    .font(Theme.sans(12, .medium))
-                    .foregroundStyle(Theme.tertiary)
-                    .lineLimit(2)
-            }
-            HStack(spacing: 8) {
-                Text("\(Theme.clock(item.startDate))–\(Theme.clock(item.endDate))")
-                Text("·")
-                Text(Format.duration(item.duration))
-                if let place = item.place, item.isVisit, place.visitCount > 1 {
-                    Text("·")
-                    Text("visit \(place.visitCount)")
-                }
-            }
-            .font(Theme.num(12))
-            .monospacedDigit()
-            .foregroundStyle(Theme.secondary)
-            .contentTransition(.numericText())
-        }
-    }
-
-    private var namingFailure: String? {
-        guard item.isVisit, item.place == nil || item.place?.name.isEmpty == true,
-              let failure = item.namingFailure, !failure.isEmpty else { return nil }
-        return failure
-    }
-
-    /// The transit line (issue #9) and how much of the line is estimated across a silence (issue #5).
-    private var lineName: String? {
-        guard item.isTrip, item.mode.isTransit, let name = item.routeName, !name.isEmpty else { return nil }
-        return name
-    }
-
-    private var showsEstimate: Bool { item.isTrip && item.estimatedDistance > 50 }
-
-    @ViewBuilder private var tripNotes: some View {
-        if lineName != nil || showsEstimate {
-            VStack(alignment: .leading, spacing: 8) {
-                if let line = lineName {
-                    HStack(spacing: 10) {
-                        InstrumentLabel(text: "Line")
-                        Spacer(minLength: 8)
-                        Text(line)
-                            .font(Theme.sans(15, .semibold))
-                            .foregroundStyle(item.mode.color)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                }
-                if showsEstimate {
-                    HStack(spacing: 8) {
-                        DashedRule(color: Theme.secondary)
-                            .frame(width: 18, height: 2)
-                        Text("Includes \(Format.distance(item.estimatedDistance)) estimated across a gap")
-                            .font(Theme.num(12))
-                            .foregroundStyle(Theme.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
-    }
 
     /// Opens the place screen (issue #8).
     private func placeButton(_ place: Place) -> some View {
-        Button { ui.showPlace(place) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "mappin.and.ellipse")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.primary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Place details").font(Theme.sans(15, .semibold)).foregroundStyle(Theme.primary)
-                    Text(place.visitCount == 1 ? "1 visit" : "\(place.visitCount) visits")
-                        .font(Theme.num(12))
-                        .foregroundStyle(Theme.secondary)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .surfaceCard(cornerRadius: 14)
-            .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            CardButtonRow(title: "Place details", detail: place.visitCount == 1 ? "1 visit" : "\(place.visitCount) visits",
+                          symbol: "mappin.and.ellipse", chevron: true) { ui.showPlace(place) }
         }
-        .buttonStyle(PressScale())
+        .surfaceCard(cornerRadius: 16)
     }
 
     private var statEntries: [StatGrid.Entry] {
@@ -230,15 +100,12 @@ struct ItemDetailView: View {
             e.append(E(label: "Visits here", value: Double(item.place?.visitCount ?? 1), format: Fmt.integer))
             e.append(E(label: "Altitude", value: item.maxAltitude, format: Fmt.meters))
         }
-        e.append(E(label: "Steps", value: item.steps.map { Double($0) }, format: Fmt.integer))
-        e.append(E(label: "Avg HR", value: item.heartRateAverage, format: Fmt.bpm))
-        e.append(E(label: "Energy", value: item.activeEnergy, format: Fmt.kcal))
-        if let flights = item.flightsClimbed {
-            e.append(E(label: "Floors", value: Double(flights), format: Fmt.integer))
-        }
-        if let hrMax = item.heartRateMax {
-            e.append(E(label: "Max HR", value: hrMax, format: Fmt.bpm))
-        }
+        // Health figures only when Health has them: a row of dashes says nothing.
+        if let steps = item.steps { e.append(E(label: "Steps", value: Double(steps), format: Fmt.integer)) }
+        if let hr = item.heartRateAverage { e.append(E(label: "Avg heart rate", value: hr, format: Fmt.bpm)) }
+        if let kcal = item.activeEnergy { e.append(E(label: "Energy", value: kcal, format: Fmt.kcal)) }
+        if let flights = item.flightsClimbed { e.append(E(label: "Floors", value: Double(flights), format: Fmt.integer)) }
+        if let hrMax = item.heartRateMax { e.append(E(label: "Max heart rate", value: hrMax, format: Fmt.bpm)) }
         return e
     }
 
@@ -248,9 +115,87 @@ struct ItemDetailView: View {
         return Fmt.km
     }
 
+    // MARK: Editing
+
+    /// Where Split cuts: the scrub marker when there is one, otherwise the middle.
+    private var splitDate: Date {
+        if let i = ui.scrubIndex, geometry.times.indices.contains(i) { return geometry.times[i] }
+        return item.startDate.addingTimeInterval(item.duration / 2)
+    }
+
+    private var canSplit: Bool {
+        item.isClosed && splitDate.timeIntervalSince(item.startDate) > 20 && item.endDate.timeIntervalSince(splitDate) > 20
+    }
+
+    /// Rename, share, then the edits that change the timeline's shape, and Delete last on its own.
+    private var editSection: some View {
+        CardSection(title: "Edit", footer: item.isClosed ? nil : liveNote) {
+            CardButtonRow(title: item.isVisit ? "Name this place" : "Rename trip", symbol: "character.cursor.ibeam") {
+                newName = item.isVisit ? (item.place?.name ?? "") : item.title
+                // A rename makes an earlier edit's undo invalid; don't offer one that would do nothing.
+                ui.editUndo = nil
+                renaming = true
+            }
+            CardDivider(inset: 52)
+            CardButtonRow(title: "Share \(noun)", detail: "Route as GPX, details as JSON",
+                          symbol: "square.and.arrow.up") { share() }
+            CardDivider(inset: 52)
+            structuralEdits
+            CardDivider(inset: 52)
+            CardButtonRow(title: "Delete \(noun)", symbol: "trash", role: .destructive) { confirmDelete = true }
+            if let exportProblem {
+                CardMessage(text: exportProblem, isError: true)
+            }
+        }
+    }
+
+    @ViewBuilder private var structuralEdits: some View {
+        CardButtonRow(title: item.isVisit ? "Change to a trip" : "Change to a visit",
+                      symbol: "arrow.triangle.swap") { requestEdit() }
+            .disabled(!item.isClosed)
+        CardDivider(inset: 52)
+        CardButtonRow(title: "Split", detail: splitDetail, symbol: "scissors") { split() }
+            .disabled(!canSplit)
+        if let p = previous {
+            CardDivider(inset: 52)
+            CardButtonRow(title: "Merge with previous", detail: p.title, symbol: "arrow.up.to.line") {
+                requestEdit(merging: p)
+            }
+            .disabled(!item.isClosed || !p.isClosed)
+        }
+        if let n = next {
+            CardDivider(inset: 52)
+            CardButtonRow(title: "Merge with next", detail: n.title, symbol: "arrow.down.to.line") {
+                requestEdit(merging: n)
+            }
+            .disabled(!item.isClosed || !n.isClosed)
+        }
+    }
+
+    private var splitDetail: String {
+        ui.scrubIndex == nil
+            ? "In the middle, at \(Theme.clock(splitDate)). Drag the profile to choose."
+            : "At the marker, \(Theme.clock(splitDate))"
+    }
+
+    /// Why the shape edits are switched off while an item is still being recorded.
+    private var liveNote: String {
+        item.isVisit
+            ? "Change, split and merge open once you leave this place."
+            : "Change, split and merge open once this trip ends."
+    }
+
     private func requestEdit(merging target: TimelineItem? = nil) {
         mergeTarget = target
         confirmEdit = true
+    }
+
+    private func split() {
+        let date = splitDate
+        guard canSplit else { return }
+        let undo = ItemEditUndo(item: item) { model.editor.split(item, at: date) }
+        offerUndo(undo, message: "Split at \(Theme.clock(date))", symbol: "scissors")
+        ui.scrub(to: nil, in: geometry)
     }
 
     private func performEdit() {
@@ -258,96 +203,214 @@ struct ItemDetailView: View {
         if let target = mergeTarget {
             guard target.modelContext === model.context, target.isClosed,
                   target === previous || target === next else { return }
-        }
-        ui.modeUndo = nil
-        editUndo = ItemEditUndo(item: item, merging: mergeTarget) {
-            if let target = mergeTarget {
+            let message = "Merged with \(target.title)"
+            let undo = ItemEditUndo(item: item, merging: target) {
                 model.editor.merge(keep: item, absorb: target)
-            } else {
+                return nil
+            }
+            offerUndo(undo, message: message, symbol: "arrow.triangle.merge")
+        } else {
+            let message = item.isVisit ? "Changed to a trip" : "Changed to a visit"
+            let undo = ItemEditUndo(item: item) {
                 model.editor.convert(item, to: item.isVisit ? .trip : .visit)
+                return nil
             }
-            return nil
+            offerUndo(undo, message: message, symbol: "arrow.triangle.swap")
         }
     }
 
-    private var actions: some View {
-        VStack(spacing: 0) {
-            Hairline()
-            HStack(spacing: 0) {
-                HairlineAction(title: "Rename", symbol: "character.cursor.ibeam") {
-                    newName = item.isVisit ? (item.place?.name ?? "") : item.title
-                    editUndo = nil
-                    ui.modeUndo = nil
-                    renaming = true
-                }
-                if item.isTrip {
-                    Menu {
-                        ForEach(TransportMode.editable) { mode in
-                            Button {
-                                let change = model.editor.setMode(item, mode)
-                                withAnimation(Theme.spring) { ui.modeUndo = change }
-                            } label: {
-                                Label(mode.title, systemImage: mode.symbol)
-                            }
-                        }
-                        Divider()
-                        Button("It was a visit") { requestEdit() }.disabled(!item.isClosed)
-                    } label: {
-                        VStack(spacing: 6) {
-                            Image(systemName: item.mode.symbol).font(.system(size: 15))
-                            Text("Mode").font(Theme.sans(11, .medium))
-                        }
-                        .foregroundStyle(Theme.primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    }
-                } else {
-                    HairlineAction(title: "Trip", symbol: "arrow.triangle.swap") {
-                        requestEdit()
-                    }
-                    .disabled(!item.isClosed)
-                }
-                HairlineAction(title: "Split", symbol: "scissors") {
-                    let date: Date
-                    if let i = ui.scrubIndex, geometry.times.indices.contains(i) {
-                        date = geometry.times[i]
-                    } else {
-                        date = item.startDate.addingTimeInterval(item.duration / 2)
-                    }
-                    guard date.timeIntervalSince(item.startDate) > 20, item.endDate.timeIntervalSince(date) > 20 else { return }
-                    ui.modeUndo = nil
-                    editUndo = ItemEditUndo(item: item) { model.editor.split(item, at: date) }
-                    ui.scrub(to: nil, in: geometry)
-                }
-                .disabled(!item.isClosed)
-                HairlineAction(title: "Merge ↑", symbol: "arrow.up.to.line") {
-                    if let p = previous { requestEdit(merging: p) }
-                }
-                .disabled(!item.isClosed || previous?.isClosed != true)
-                .opacity(previous == nil ? 0.35 : 1)
-                HairlineAction(title: "Merge ↓", symbol: "arrow.down.to.line") {
-                    if let n = next { requestEdit(merging: n) }
-                }
-                .disabled(!item.isClosed || next?.isClosed != true)
-                .opacity(next == nil ? 0.35 : 1)
-                HairlineAction(title: "Delete", symbol: "trash", role: .destructive) {
-                    confirmDelete = true
-                }
-            }
-            Hairline()
+    private func offerUndo(_ undo: ItemEditUndo, message: String, symbol: String) {
+        withAnimation(Theme.spring) {
+            ui.modeUndo = nil
+            ui.editUndo = EditUndoNotice(undo: undo, message: message, symbol: symbol)
         }
     }
 
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(Format.coordinate(item.center))
-            if item.isVisit {
-                Text("radius \(Int(item.radius)) m · \(item.samples.count) fixes")
-            } else {
-                Text("\(item.samples.count) fixes · confidence \(Int(item.confidence * 100))%")
+    private func delete() {
+        ui.collapse()
+        ui.selectedID = nil
+        ui.editUndo = nil
+        model.editor.delete(item)
+    }
+
+    private func share() {
+        do {
+            exportProblem = nil
+            shareURLs = try model.exporter.shareableFiles(from: item.startDate, to: item.endDate)
+        } catch {
+            exportProblem = "Could not export this \(noun). \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Details
+
+    /// The engine's own numbers, for checking a detection: collapsed by default.
+    private var detailsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(Theme.snap) { showsDetails.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Details").font(Theme.sans(13, .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .rotationEffect(.degrees(showsDetails ? 0 : -90))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.tertiary)
+                .frame(minHeight: Theme.minTap)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showsDetails ? "Shown" : "Hidden")
+            if showsDetails {
+                ItemDiagnostics(item: item)
+                    .transition(.opacity)
             }
         }
-        .font(Theme.num(10))
-        .foregroundStyle(Theme.tertiary)
+    }
+}
+
+/// "09:43–09:50 · 6 min · 3.7 km · 32.7 km/h avg": the answer to "how long, how far, how fast" in one line, with
+/// a note under it when part of the route is estimated or the item is still being recorded.
+struct ItemSummary: View {
+    let item: TimelineItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(line)
+                .font(Theme.num(16, .medium))
+                .foregroundStyle(Theme.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.numericText())
+            if let note {
+                HStack(spacing: 8) {
+                    if showsEstimate {
+                        DashedRule(color: Theme.secondary).frame(width: 18, height: 2)
+                    }
+                    Text(note).font(Theme.sans(13)).foregroundStyle(Theme.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var line: String {
+        let end = item.isClosed ? Theme.clock(item.endDate) : "now"
+        var parts = ["\(Theme.clock(item.startDate))–\(end)", Format.duration(item.duration)]
+        if item.isTrip {
+            parts.append((item.hasEstimatedSegments ? "≈ " : "") + Format.distance(item.distance))
+            if item.mode == .skiing {
+                parts.append("\(Fmt.meters(item.elevationLoss)) down")
+            } else if item.averageSpeed > 0 {
+                parts.append("\(Format.speedKmh(item.averageSpeed)) avg")
+            }
+        } else if let count = item.place?.visitCount, count > 1 {
+            parts.append("\(count) visits here")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var showsEstimate: Bool { item.isTrip && item.estimatedDistance > 50 }
+
+    private var note: String? {
+        if !item.isClosed { return item.isVisit ? "You're here now" : "Recording this trip now" }
+        if showsEstimate { return "Includes \(Format.distance(item.estimatedDistance)) estimated across a gap" }
+        return nil
+    }
+}
+
+/// What the engine measured: coordinates, fixes, confidence, the modes it weighed and why a place has no name.
+struct ItemDiagnostics: View {
+    let item: TimelineItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(rows) { row in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(row.label).font(Theme.sans(12, .medium)).foregroundStyle(Theme.tertiary)
+                        .frame(width: 96, alignment: .leading)
+                    Text(row.value).font(Theme.num(12)).foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private struct Row: Identifiable {
+        let label: String
+        let value: String
+        var id: String { label }
+    }
+
+    private var rows: [Row] {
+        var out = [Row(label: "Centre", value: Format.coordinate(item.center)),
+                   Row(label: "Fixes", value: "\(item.samples.count)")]
+        if item.isVisit {
+            out.append(Row(label: "Radius", value: "\(Int(item.radius)) m"))
+        } else {
+            out.append(Row(label: "Confidence", value: "\(Int((item.confidence * 100).rounded()))%"))
+            let candidates = item.modeCandidates.map(\.title)
+            if !candidates.isEmpty { out.append(Row(label: "Also weighed", value: candidates.joined(separator: ", "))) }
+            if let line = item.routeName, !line.isEmpty {
+                out.append(Row(label: "Line match", value: "\(line), \(Int((item.routeConfidence * 100).rounded()))%"))
+            }
+        }
+        if item.isVisit, let failure = item.namingFailure, !failure.isEmpty {
+            out.append(Row(label: "Naming", value: "\(failure) (\(item.namingAttempts) tries)"))
+        }
+        if item.isUserEdited { out.append(Row(label: "Edited", value: "Yes, kept on rebuild")) }
+        return out
+    }
+}
+
+/// Rename, delete and the merge or convert confirmation, kept out of the detail's body so it type-checks quickly.
+private struct ItemDetailDialogs: ViewModifier {
+    let item: TimelineItem
+    @Binding var renaming: Bool
+    @Binding var newName: String
+    @Binding var confirmDelete: Bool
+    @Binding var confirmEdit: Bool
+    let mergeTarget: TimelineItem?
+    let onDelete: () -> Void
+    let onEdit: () -> Void
+    @Environment(AppModel.self) private var model
+
+    private var noun: String { item.isVisit ? "visit" : "trip" }
+
+    private var editTitle: String {
+        if let target = mergeTarget { return "Merge with \(target.title)?" }
+        return item.isVisit ? "Change this visit to a trip?" : "Change this trip to a visit?"
+    }
+
+    private var editMessage: String {
+        mergeTarget == nil
+            ? "Its recorded points stay; only how they are read changes. You can undo this for a few seconds."
+            : "The two become one, from the earlier start to the later end. You can undo this for a few seconds."
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(item.isVisit ? "Name this place" : "Rename trip", isPresented: $renaming) {
+                TextField("Name", text: $newName)
+                Button("Save") { model.editor.rename(item, to: newName) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(item.isVisit ? "Future visits here will use this name automatically." : "")
+            }
+            .confirmationDialog("Delete this \(noun) and its location data?", isPresented: $confirmDelete,
+                                titleVisibility: .visible) {
+                Button("Delete \(noun)", role: .destructive, action: onDelete)
+            } message: {
+                Text("This can't be undone.")
+            }
+            .confirmationDialog(editTitle, isPresented: $confirmEdit, titleVisibility: .visible) {
+                Button(mergeTarget == nil ? "Change" : "Merge", action: onEdit)
+            } message: {
+                Text(editMessage)
+            }
     }
 }

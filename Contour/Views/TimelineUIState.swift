@@ -280,6 +280,8 @@ final class TimelineUIState {
     var placeDetail: Place?
     /// The last one-tap mode change, for the "Changed to Cycle · Undo" toast (issue #4).
     var modeUndo: ModeChange?
+    /// The last merge, split or conversion, for the "Merged with Walk · Undo" bar. Only one undo bar shows at a time.
+    var editUndo: EditUndoNotice?
     /// Visit/travel density over the map, beside the fog layer (issue #7).
     var showHeatmap = false
     /// An item to expand once its day's items have loaded (opening a visit from the place screen).
@@ -598,5 +600,22 @@ final class TimelineUIState {
         func n(_ x: Double?) -> Int { x.map { $0.isFinite ? Int($0.rounded()) : -9_999 } ?? -1 }
         let median = n(gaps.isEmpty ? nil : Stats.median(gaps)), first = n(gaps.first), lastGap = n(gaps.last)
         log.notice("\(label, privacy: .public): center \(c.latitude, format: .fixed(precision: 5)),\(c.longitude, format: .fixed(precision: 5)) distance \(Int(actual.distance)) pitch \(actual.pitch, format: .fixed(precision: 1)) heading \(actual.heading, format: .fixed(precision: 1)); asked \(a.latitude, format: .fixed(precision: 5)),\(a.longitude, format: .fixed(precision: 5)) distance \(Int(last.camera.distance)) pitch \(last.pitch, format: .fixed(precision: 1)); sheet \(Int(self.mapBottomInset)) centre row \(centre) expected \(row(last.window.principal)); rows \(n(rows.min()))...\(n(rows.max())) of \(rows.count)/\(last.points.count) window \(row(last.window.top))...\(row(last.window.bottom)); off plan median \(median) first \(first) last \(lastGap); marker \(marker, privacy: .public)")
+    }
+}
+
+/// A structural edit that can still be taken back, with what the undo bar says about it.
+@MainActor
+struct EditUndoNotice {
+    let id: UUID
+    let undo: ItemEditUndo
+    /// "Merged with Walk", "Split at 09:47", "Changed to a visit".
+    let message: String
+    let symbol: String
+
+    init(undo: ItemEditUndo, message: String, symbol: String) {
+        id = undo.id
+        self.undo = undo
+        self.message = message
+        self.symbol = symbol
     }
 }

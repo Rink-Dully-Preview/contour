@@ -12,7 +12,7 @@ struct TimelineTab: View {
     var body: some View {
         ZStack(alignment: .top) {
             if let id = ui.expandedID, let item = items.first(where: { $0.id == id }) {
-                ItemDetailView(ui: ui, item: item, items: items, isSkiDay: isSkiDay, ns: ns, isFull: isFull)
+                ItemDetailView(ui: ui, item: item, items: items, ns: ns)
                     .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)), removal: .opacity))
             } else {
                 list.transition(.opacity)
@@ -114,9 +114,9 @@ struct TimelineRow: View {
                 .accessibilityAddTraits(.isButton)
             if isSelected && item.isTrip {
                 // One tap fixes the mode (issue #4); only the selected row grows, so the list never jumps.
-                ModeStrip(ui: ui, item: item)
+                // Next to the spine it starts flush and fades out at the sheet's trailing edge.
+                ModeStrip(ui: ui, item: item, inset: 0)
                     .padding(.leading, 18 + 46 + 26 + 12)
-                    .padding(.trailing, 18)
                     .padding(.bottom, 8)
                     .background(alignment: .leading) { spineContinuation }
                     .transition(.opacity.combined(with: .offset(y: -4)))
