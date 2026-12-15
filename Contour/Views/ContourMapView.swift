@@ -45,6 +45,18 @@ struct ContourMapView: View {
     /// On the Places tab the map shows the places (the busiest 40) instead of the day's visits; the busiest six
     /// are named, the rest once the map is close.
     private var placePins: [Place] { ui.tab == .places ? Array(places.prefix(40)) : [] }
+
+    /// Which pins carry their name: the busiest six (all when close up), and never two whose labels would
+    /// collide (within about 6% of the visible height of each other).
+    private var namedPins: Set<UUID> {
+        let span = ui.visibleRegion?.span.latitudeDelta ?? 0.05
+        let gap = max(80, span * Geo.metersPerDegreeLatitude * 0.06)
+        var named: [Place] = []
+        for place in placePins where named.count < (showsVisitNames ? 40 : 6) {
+            if named.allSatisfy({ Geo.distance($0.center, place.center) > gap }) { named.append(place) }
+        }
+        return Set(named.map(\.id))
+    }
     /// Names beside every dot once the map is close enough to read them (the selected one is always named).
     private var showsVisitNames: Bool { (ui.visibleRegion?.span.latitudeDelta ?? 1) < 0.012 }
     private var selectedTrip: TimelineItem? { trips.first { $0.id == ui.selectedID } }
@@ -71,9 +83,10 @@ struct ContourMapView: View {
                         selectedRoute(for: layer.item)
                     }
                 }
-                ForEach(Array(placePins.enumerated()), id: \.element.id) { index, place in
+                let named = namedPins
+                ForEach(placePins) { place in
                     Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
-                        PlacePin(place: place, showsName: index < 6 || showsVisitNames)
+                        PlacePin(place: place, showsName: named.contains(place.id))
                             .onTapGesture { ui.showPlace(place) }
                     }
                 }
