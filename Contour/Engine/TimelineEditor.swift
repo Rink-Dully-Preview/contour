@@ -155,7 +155,7 @@ struct TimelineEditor {
         item.kind = kind
         if kind == .visit {
             item.mode = .unknown
-            let places = context.allPlaces()
+            let places = context.places(near: item.center)
             let match = PlaceClusterer.match(center: item.center, radius: item.radius, in: places.map(\.known))
             item.place = places.first { $0.id == match?.id }
         } else {
