@@ -350,9 +350,11 @@ final class TimelineUIState {
         scrubIndex = nil
         scrubCoordinate = nil
         move(to: cameraFraming(g, skiDay: skiDay))
-        if item.isTrip && isNew {
+        if item.isTrip && isNew && !Theme.reduceMotion {
             animator.run(duration: 0.9) { [weak self] p in self?.drawProgress = p }
-        } else if !item.isTrip {
+        } else if !item.isTrip || Theme.reduceMotion {
+            // With Reduce Motion the route is simply there; it is not drawn in.
+            animator.stop()
             drawProgress = 1
         }
     }
