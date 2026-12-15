@@ -3,8 +3,13 @@ import SwiftUI
 import UIKit
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// The first unlock after a restart: a store that could not open while the phone was locked opens now, so
+    /// recording resumes without the person having to tap Retry.
     func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
-        MainActor.assumeIsolated { AppModel.shared.retryHealth() }
+        MainActor.assumeIsolated {
+            let model = AppModel.shared
+            if model.storageError != nil { model.retryStorage() } else { model.retryHealth() }
+        }
     }
 
     /// Also runs when iOS relaunches the app in the background for a visit, a significant change or a region exit,

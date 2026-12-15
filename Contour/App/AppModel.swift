@@ -206,7 +206,8 @@ final class AppModel {
     }
 
     func sceneBecameActive() {
-        guard storageError == nil else { return }
+        // A store that could not open (most often a launch before the first unlock) is retried, not left closed.
+        guard storageError == nil else { return retryStorage() }
         authorization = location.authorization
         photosAuthorized = PhotoMatcher.isAuthorized
         if !isDemo {
@@ -230,7 +231,7 @@ final class AppModel {
     }
 
     func backgroundRefresh() {
-        guard storageError == nil else { return }
+        guard storageError == nil else { return retryStorage() }
         guard !isDemo else { return }
         location.resume()
         updatePermission()

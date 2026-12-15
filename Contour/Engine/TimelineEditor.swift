@@ -11,11 +11,21 @@ struct ModeChange: Equatable, Identifiable {
     let previousRouteName: String?
     let wasUserEdited: Bool
     let wasClosed: Bool
-    let previousOverride: String?
+    /// For a trip that was still open: the choices pinned inside it before this change (undo puts them back).
+    let previousChoices: [OpenModeChoice]
     let start: Date
     let end: Date
     /// The remembered routes as they were before this change taught them (nil when it taught nothing).
     let previousRoutes: [RouteMemoryEntry]?
+}
+
+/// A mode picked for a trip that is still open. The recorder re-segments the open tail on every pass and reuses
+/// its rows by position, so a row can later hold a different stretch (the walk to the station once the trip
+/// splits into walk and train). The choice is therefore pinned to a moment, just before the trip's end when it
+/// was made (where the person was), and applied to whichever trip holds that moment until that trip closes.
+struct OpenModeChoice: Codable, Equatable {
+    var mode: String
+    var at: Date
 }
 
 /// Hand edits to the timeline: rename, fix mode, merge, split, delete, rebuild a day.
@@ -34,7 +44,8 @@ struct TimelineEditor {
         guard item.isTrip else { return nil }
         let before = (mode: item.mode, detail: item.detail, line: item.routeName, edited: item.isUserEdited,
                       closed: item.isClosed)
-        let previousOverride = Self.overrides[item.id.uuidString]
+        let start = item.startDate, end = item.endDate
+        let previous = Self.choices.filter { $0.at >= start && $0.at <= end }
         item.mode = mode
         if mode != .lift { item.detail = nil }
         if !mode.isTransit { item.routeName = nil }
@@ -42,56 +53,88 @@ struct TimelineEditor {
         if item.isClosed {
             markEdited(item)
         } else {
-            // isUserEdited is a segmentation boundary. Remember the choice separately until closure.
-            Self.overrides[item.id.uuidString] = mode.rawValue
+            // Marking an open trip edited would close it and split the live trip (AP-6): pin the choice instead.
+            let lead = min(60, max(0, end.timeIntervalSince(start)) / 4)
+            Self.choices = Self.choices.filter { $0.at < start || $0.at > end }
+                + [OpenModeChoice(mode: mode.rawValue, at: end.addingTimeInterval(-lead))]
         }
         save()
         return ModeChange(itemID: item.id, from: before.mode, to: mode, previousDetail: before.detail,
                           previousRouteName: before.line, wasUserEdited: before.edited, wasClosed: before.closed,
-                          previousOverride: previousOverride, start: item.startDate, end: item.endDate,
-                          previousRoutes: learned)
+                          previousChoices: previous, start: start, end: end, previousRoutes: learned)
     }
 
     /// Reverts a mode change, including what it taught the route memory.
     func undo(_ change: ModeChange, on item: TimelineItem) {
-        guard item.id == change.itemID, item.isTrip, item.mode == change.to,
-              item.isClosed == change.wasClosed, item.startDate == change.start, item.endDate == change.end else { return }
+        // A closed row never moves under the recorder, so its span must match. An open trip grows with every
+        // recorder pass, so for it only the mode is checked.
+        guard item.id == change.itemID, item.isTrip, item.mode == change.to else { return }
+        if change.wasClosed && (item.startDate != change.start || item.endDate != change.end) { return }
         item.mode = change.from
         item.detail = change.previousDetail
         item.routeName = change.previousRouteName
         item.isUserEdited = change.wasUserEdited
-        if !item.isClosed { Self.overrides[item.id.uuidString] = change.previousOverride }
+        if !change.wasClosed {
+            let start = min(change.start, item.startDate), end = max(change.end, item.endDate)
+            Self.choices = Self.choices.filter { $0.at < start || $0.at > end } + change.previousChoices
+        }
         if let previous = change.previousRoutes { routes?.restore(previous) }
         save()
     }
 
-    private static var overrides: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: "ContourOpenModes") as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: "ContourOpenModes") }
+    private static let choicesKey = "ContourOpenModeChoices"
+
+    private static var choices: [OpenModeChoice] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: choicesKey) else { return [] }
+            return (try? JSONDecoder().decode([OpenModeChoice].self, from: data)) ?? []
+        }
+        set {
+            if newValue.isEmpty {
+                UserDefaults.standard.removeObject(forKey: choicesKey)
+            } else if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: choicesKey)
+            }
+        }
     }
 
-    /// The recorder reuses open rows and writes the classifier's mode before publishing live status.
+    /// Re-applies pinned choices after each recorder pass (the recorder writes the classifier's mode into the
+    /// rows it reuses). A choice ends when the trip holding its moment closes, which marks that trip edited, or
+    /// when no trip has held its moment for an hour (that stretch was not a trip after all).
     func applyOpenModes(to status: inout LiveStatus) {
-        let choices = Self.overrides
+        let choices = Self.choices
         guard !choices.isEmpty else { return }
-        for (key, raw) in choices {
-            guard let id = UUID(uuidString: key), let mode = TransportMode(rawValue: raw) else { continue }
-            let descriptor = FetchDescriptor<TimelineItem>(predicate: #Predicate { $0.id == id })
-            guard let rows = try? context.fetch(descriptor) else { continue }
-            guard let item = rows.first, item.isTrip else {
-                Self.overrides[key] = nil
+        let tripRaw = SegmentDraft.Kind.trip.rawValue
+        var kept: [OpenModeChoice] = []
+        for choice in choices {
+            guard let mode = TransportMode(rawValue: choice.mode) else { continue }
+            let at = choice.at
+            let low = at.addingTimeInterval(-120), high = at.addingTimeInterval(120)
+            let nearby = FetchDescriptor<TimelineItem>(predicate: #Predicate {
+                $0.kindRaw == tripRaw && $0.startDate <= high && $0.endDate >= low
+            })
+            let trips: [TimelineItem] = (try? context.fetch(nearby)) ?? []
+            guard let item = trips.min(by: { Self.gap(at, $0) < Self.gap(at, $1) }) else {
+                if Date().timeIntervalSince(at) < 3_600 { kept.append(choice) }
                 continue
             }
+            // A hand edit made after the trip closed wins over the pinned choice.
+            if item.isClosed && item.isUserEdited { continue }
             item.mode = mode
             if mode != .lift { item.detail = nil }
             if !mode.isTransit { item.routeName = nil }
             if status.since == item.startDate && status.mode != nil { status.mode = mode }
-            if item.isClosed {
-                item.isUserEdited = true
-                if (try? context.save()) != nil { Self.overrides[key] = nil }
-            }
+            if item.isClosed { item.isUserEdited = true } else { kept.append(choice) }
         }
+        Self.choices = kept
         save()
+    }
+
+    /// Seconds from a moment to a trip, 0 inside it.
+    private static func gap(_ at: Date, _ item: TimelineItem) -> TimeInterval {
+        if at < item.startDate { return item.startDate.timeIntervalSince(at) }
+        if at > item.endDate { return at.timeIntervalSince(item.endDate) }
+        return 0
     }
 
     func rename(_ item: TimelineItem, to name: String) {
