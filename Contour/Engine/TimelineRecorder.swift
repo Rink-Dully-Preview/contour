@@ -128,8 +128,8 @@ final class TimelineRecorder {
             // AP-14: CLVisit has no altitude. Borrow the nearest fix's only when it was taken at this place;
             // otherwise the height is unknown (0 m with no vertical accuracy), never another place's.
             let place = GeoPoint(visit.coordinate.latitude, visit.coordinate.longitude)
-            let altitude = context.nearestSample(to: date)?.geoSample
-                .flatMap { Geo.distance($0.point, place) <= max(300, accuracy) ? $0 : nil }
+            let nearest: GeoSample? = context.nearestSample(to: date)?.geoSample
+            let altitude: GeoSample? = nearest.flatMap { Geo.distance($0.point, place) <= max(300, accuracy) ? $0 : nil }
             let fix = GeoSample(timestamp: date, latitude: visit.coordinate.latitude,
                                 longitude: visit.coordinate.longitude, altitude: altitude?.altitude ?? 0,
                                 horizontalAccuracy: accuracy, verticalAccuracy: altitude?.verticalAccuracy ?? -1,
