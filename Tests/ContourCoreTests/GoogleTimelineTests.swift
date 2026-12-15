@@ -8,6 +8,26 @@ final class GoogleTimelineTests: XCTestCase {
     private let shinjuku = GeoPoint(35.6909, 139.7003)
     private let base = Date(timeIntervalSince1970: 1_735_689_600)
 
+    func testOneFixKeepsSemanticRoute() throws {
+        let activity = GoogleTimelineData.Activity(start: base, end: base.addingTimeInterval(600),
+                                                  startPoint: shibuya, endPoint: shinjuku)
+        let input = GoogleTimelineData(activities: [activity], rawFixes: [sample(300, shinjuku)])
+        let trip = try XCTUnwrap(GoogleTimelineConverter.drafts(from: input, timeZone: tokyo).first?.draft)
+        XCTAssertEqual(trip.samples.map(\.point), [shibuya, shinjuku])
+        XCTAssertGreaterThan(trip.stats.distance, 3_000)
+        XCTAssertTrue(trip.hasEstimatedSegments)
+    }
+
+    func testImpossibleReportedDistancesAreDiscarded() throws {
+        for value in [Double.infinity, .nan, 1e300, -1, 400_001] {
+            let activity = GoogleTimelineData.Activity(start: base, end: base.addingTimeInterval(600),
+                                                       startPoint: shibuya, distance: value)
+            let data = GoogleTimelineData(activities: [activity])
+            let trip = try XCTUnwrap(GoogleTimelineConverter.drafts(from: data, timeZone: tokyo).first)
+            XCTAssertEqual(trip.draft.stats.distance, 0)
+        }
+    }
+
     func testAndroidDevice() throws {
         let json = data("""
         {"semanticSegments":[

@@ -143,38 +143,49 @@ enum GoogleTimelineConverter {
 
     private static func trip(_ activity: GoogleTimelineData.Activity, start: Date, raw: ArraySlice<GeoSample>,
                              path: ArraySlice<GeoSample>, context: ClassifierContext) -> ImportedDraft? {
-        var route = activity.path
-        var observedTiming = true
-        let fixes: [GeoSample]
-        if !raw.isEmpty {
-            fixes = unique(raw)
-        } else if !path.isEmpty && route.isEmpty {
-            fixes = unique(path)
-        } else {
-            observedTiming = route.filter { $0.time != nil }.count >= 6
-            if let first = activity.startPoint, route.first?.point != first {
-                route.insert(PathPoint(point: first, time: activity.start), at: 0)
-            }
-            if let last = activity.endPoint, route.last?.point != last {
-                route.append(PathPoint(point: last, time: activity.end))
-            }
-            fixes = samples(for: route, start: activity.start, end: activity.end).filter { $0.timestamp >= start }
+        let duration = activity.end.timeIntervalSince(start)
+        // A large finite number can still overflow display conversions. Allow even fast commercial flights.
+        let reported = activity.distance.flatMap { value -> Double? in
+            guard start == activity.start, value.isFinite, value >= 0, value <= 40_100_000,
+                  value <= duration * 400 else { return nil }
+            return value
         }
+        let measured = unique(raw)
+        var route = activity.path
+        if route.isEmpty { route = path.map { PathPoint(point: $0.point, time: $0.timestamp) } }
+        if let first = activity.startPoint, route.first?.point != first {
+            route.insert(PathPoint(point: first, time: activity.start), at: 0)
+        }
+        if let last = activity.endPoint, route.last?.point != last {
+            route.append(PathPoint(point: last, time: activity.end))
+        }
+        let semantic = samples(for: route, start: activity.start, end: activity.end).filter { $0.timestamp >= start }
+        let coverage = (measured.last?.timestamp ?? start).timeIntervalSince(measured.first?.timestamp ?? start)
+        let sparse = measured.count < 2 || coverage < duration * 0.75 || Geo.pathLength(measured.map(\.point)) < 1
+        let useSemantic = sparse && semantic.count >= 2
+        let fixes = useSemantic || measured.isEmpty ? semantic : measured
+        let observedTiming = !useSemantic || route.filter { $0.time != nil }.count >= 6
         guard let first = fixes.first, let last = fixes.last else { return nil }
         let wasTrimmed = start > activity.start
         let mode = tripMode(googleMode: activity.mode, probability: activity.probability, samples: fixes,
-                            distance: wasTrimmed ? nil : activity.distance,
+                            distance: reported,
                             duration: activity.end.timeIntervalSince(start), timingIsObserved: observedTiming,
                             context: context)
         let leadIn = wasTrimmed || activity.startPoint == first.point ? nil : activity.startPoint
         var stats = ItemStats.compute(samples: fixes, start: start, end: activity.end, leadIn: leadIn)
-        if !wasTrimmed, let distance = activity.distance, stats.distance == 0 || fixes.count < 2 {
+        if let distance = reported, stats.distance == 0 || fixes.count < 2 {
             stats.distance = distance
             if stats.duration > 0 { stats.averageSpeed = distance / stats.duration }
         }
-        let draft = SegmentDraft(kind: .trip, mode: mode.mode, start: start, end: activity.end,
+        guard stats.distance.isFinite, stats.distance <= 40_100_000, stats.averageSpeed <= 400,
+              stats.distance == 0 || duration > 0 else { return nil }
+        var draft = SegmentDraft(kind: .trip, mode: mode.mode, start: start, end: activity.end,
                                  samples: fixes, center: Geo.point(along: fixes.map(\.point), at: 0.5) ?? last.point,
                                  radius: 0, confidence: mode.confidence, stats: stats, leadIn: leadIn)
+        if useSemantic && !observedTiming || fixes.count < 2 && stats.distance > 0 {
+            draft.hasEstimatedSegments = true
+            draft.estimatedDistance = stats.distance
+        }
         return ImportedDraft(draft: draft, googleMode: activity.mode, googleProbability: activity.probability,
                              transitLineName: activity.transitLineName, transitLineColor: activity.transitLineColor)
     }
