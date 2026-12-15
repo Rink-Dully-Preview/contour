@@ -48,23 +48,30 @@ enum EngineScenarios {
     /// A straight stroll of `length` metres at `speed`, one fix every 2 s with Doppler speed and course, and
     /// CoreMotion saying "walking".
     static func stroll(speed: Double, length: Double = 1_200, seed: UInt64 = 5) -> [GeoSample] {
-        let a = S.park, b = Geo.destination(from: a, distance: length, bearing: 75)
+        filtered(strollRaw(speed: speed, length: length, seed: seed))
+    }
+
+    /// The same stroll before the Kalman filter, to put between other stretches.
+    static func strollRaw(speed: Double, length: Double = 1_200, seed: UInt64 = 5, from start: Date = S.t0,
+                          origin: GeoPoint = S.park, bearing: Double = 75, motion: MotionHint = .walking,
+                          confidence: Double = 0.8) -> [GeoSample] {
+        let end = Geo.destination(from: origin, distance: length, bearing: bearing)
         var rng = SeededRandom(seed: seed)
         var raw: [GeoSample] = []
-        var s = 0.0, t = S.t0
+        var s = 0.0, t = start
         var nx = 0.0, ny = 0.0
         while s <= length {
-            let p = Geo.interpolate(a, b, s / length)
+            let p = Geo.interpolate(origin, end, s / length)
             nx = 0.85 * nx + rng.gaussian() * 2
             ny = 0.85 * ny + rng.gaussian() * 2
             let q = LocalProjection(origin: p).unproject(x: nx, y: ny)
             raw.append(GeoSample(timestamp: t, latitude: q.latitude, longitude: q.longitude, altitude: 30,
                                  horizontalAccuracy: rng.uniform(5, 12), speed: max(0, speed + rng.gaussian() * 0.15),
-                                 course: 75, motion: .walking, motionConfidence: 0.8))
+                                 course: bearing, motion: motion, motionConfidence: confidence))
             s += speed * 2
             t = t.addingTimeInterval(2)
         }
-        return filtered(raw)
+        return raw
     }
 
     /// The trips of a result as "mode" strings, for messages.
@@ -89,5 +96,60 @@ enum EngineScenarios {
             let bearing = Geo.bearing(track[max(0, i - 1)], track[min(track.count - 1, i + 1)])
             return Geo.destination(from: track[i], distance: offset, bearing: bearing + 90)
         }
+    }
+
+    /// GPS near a window for six hours: a fix every 10 s wandering about 14 m, Doppler noise up to 1 m/s and no
+    /// CoreMotion, through the Kalman filter.
+    static func nearWindow(seed: UInt64) -> [GeoSample] {
+        var rng = SeededRandom(seed: seed)
+        var x = 0.0, y = 0.0
+        var raw: [GeoSample] = []
+        for i in 0..<(6 * 360) {
+            x = 0.9 * x + rng.gaussian() * 6
+            y = 0.9 * y + rng.gaussian() * 6
+            let p = LocalProjection(origin: S.building).unproject(x: x, y: y)
+            raw.append(GeoSample(timestamp: S.t0.addingTimeInterval(Double(i) * 10), latitude: p.latitude,
+                                 longitude: p.longitude, horizontalAccuracy: rng.uniform(15, 40),
+                                 speed: abs(rng.gaussian()) * 0.4, course: -1, motion: .unknown, motionConfidence: 0))
+        }
+        return filtered(raw)
+    }
+
+    /// A 1.5 km climb up switchbacks (legs of 120 m, 60 m apart) at 0.5 m/s with CoreMotion "walking", between
+    /// a stay at the trailhead and one at the hut.
+    static func switchbackHike(seed: UInt64 = 7) -> [GeoSample] {
+        var corners = [S.park]
+        for k in 0..<12 {
+            let side = Geo.destination(from: S.park, distance: Double(k + 1) * 60, bearing: 0)
+            corners.append(Geo.destination(from: side, distance: k.isMultiple(of: 2) ? 120 : 0, bearing: 90))
+        }
+        var t = TrackBuilder(seed: seed, start: S.t0, baseAltitude: 900)
+        t.stay(at: corners[0], minutes: 15, interval: 30)
+        var raw = t.samples
+        for (a, b) in zip(corners, corners.dropFirst()) {
+            raw += strollRaw(speed: 0.5, length: Geo.distance(a, b), seed: seed &+ UInt64(raw.count),
+                             from: raw[raw.count - 1].timestamp.addingTimeInterval(2), origin: a,
+                             bearing: Geo.bearing(a, b), confidence: 0.9)
+        }
+        var hut = TrackBuilder(seed: seed &+ 1, start: raw[raw.count - 1].timestamp.addingTimeInterval(2), baseAltitude: 1_100)
+        hut.stay(at: corners[corners.count - 1], minutes: 20, interval: 30)
+        return filtered(raw + hut.samples)
+    }
+
+    /// A drive of 7 km, a 12-minute crawl of 360 m at 0.5 m/s in a jam (CoreMotion "automotive"), 7 km more.
+    static func driveWithJam() -> [GeoSample] {
+        let home = S.park
+        let far = Geo.destination(from: home, distance: 14_000, bearing: 80)
+        let mid = Geo.interpolate(home, far, 0.5)
+        var t = TrackBuilder(seed: 15, start: S.t0, baseAltitude: 30)
+        t.stay(at: home, minutes: 20, interval: 60)
+        t.travel([home, mid], style: .car, stopsAt: [0.5])
+        var raw = t.samples
+        raw += strollRaw(speed: 0.5, length: 360, seed: 16, from: raw[raw.count - 1].timestamp.addingTimeInterval(2),
+                         origin: mid, bearing: 80, motion: .automotive)
+        var onward = TrackBuilder(seed: 16, start: raw[raw.count - 1].timestamp.addingTimeInterval(1), baseAltitude: 30)
+        onward.travel([raw[raw.count - 1].point, far], style: .car, stopsAt: [0.5])
+        onward.stay(at: far, minutes: 30, interval: 60)
+        return filtered(raw + onward.samples)
     }
 }

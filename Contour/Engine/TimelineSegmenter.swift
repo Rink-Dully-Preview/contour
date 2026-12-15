@@ -72,6 +72,14 @@ struct SegmenterConfig: Sendable {
     var maximumAccuracy = 250.0
     /// Fixes at or below this speed (m/s) count as standing still when trimming a stay.
     var slowSpeed = 0.8
+    /// ...unless CoreMotion is confident the person is walking or riding and the fix moves faster than this
+    /// (above Doppler noise): a stroll at 0.4 m/s is movement, not eight short visits.
+    var hintedSpeed = 0.3
+    /// After a stretch turned out not to be a stay, the next attempt starts at least this much later.
+    var retryInterval: TimeInterval = 15
+    /// A stay does not travel: when its first, middle and last thirds lie in a row with the outer two further
+    /// apart than this (metres), it is slow steady movement that the stay's centre followed.
+    var travelDistance = 60.0
 }
 
 /// Turns a day of fixes into stationary visits and moving trips, and splits trips by transport mode.
@@ -201,7 +209,11 @@ enum TimelineSegmenter {
                 stays.append(stay)
                 i = stay.end + 1
             } else {
+                // A stay starts at a still fix, so the next candidate is the next one of those, a moment later:
+                // trying every fix of a long stretch that is no stay costs the square of its length.
+                let after = s[i].timestamp.addingTimeInterval(c.retryInterval)
                 i += 1
+                while i < n, !isStill(s[i], c) || s[i].timestamp < after { i += 1 }
             }
         }
         return stays
@@ -229,20 +241,66 @@ enum TimelineSegmenter {
         return out.sorted { $0.start < $1.start }
     }
 
-    /// The walk in and the walk out belong to the trips: a stay runs from its first to its last slow fix,
-    /// and it must hold enough standing-still time to be a visit at all.
+    /// Whether a fix shows the person standing still: slow, and CoreMotion does not say otherwise.
+    static func isStill(_ s: GeoSample, _ c: SegmenterConfig) -> Bool {
+        guard s.speed <= c.slowSpeed else { return false }
+        let hinted = [.walking, .running, .cycling, .automotive].contains(s.motion) && s.motionConfidence >= 0.5
+        return !(hinted && s.speed > c.hintedSpeed)
+    }
+
+    /// The walk in and the walk out belong to the trips: a stay runs from its first to its last still fix,
+    /// it must hold enough standing-still time to be a visit at all, and it must not have travelled.
     static func trimmedStay(_ s: [GeoSample], _ a: Int, _ b: Int, _ c: SegmenterConfig) -> StayRange? {
         var f = a, l = b
-        while f < l && s[f].speed > c.slowSpeed { f += 1 }
-        while l > f && s[l].speed > c.slowSpeed { l -= 1 }
+        while f < l && !settles(s, f, toward: 1, within: a...b, c) { f += 1 }
+        while l > f && !settles(s, l, toward: -1, within: a...b, c) { l -= 1 }
         guard l > f else { return nil }
         var slow = 0.0
-        for k in f..<l where s[k].speed <= c.slowSpeed {
+        for k in f..<l where isStill(s[k], c) {
             slow += s[k + 1].timestamp.timeIntervalSince(s[k].timestamp)
         }
         let span = s[l].timestamp.timeIntervalSince(s[f].timestamp)
         guard span >= c.minimumVisitDuration, slow >= c.minimumVisitDuration * 0.75 else { return nil }
-        return StayRange(start: f, end: l)
+        return travels(s, f, l, c) ? nil : StayRange(start: f, end: l)
+    }
+
+    /// Whether the stay can begin (`toward` 1) or end (-1) at fix `k`: it is still, and so are most of the fixes
+    /// in the half minute on the stay's side of it. One slow reading in the middle of a walk does not hold the
+    /// stay's edge out there.
+    static func settles(_ s: [GeoSample], _ k: Int, toward step: Int, within range: ClosedRange<Int>,
+                        _ c: SegmenterConfig) -> Bool {
+        guard isStill(s[k], c) else { return false }
+        var still = 0, all = 0
+        var j = k
+        while range.contains(j), abs(s[j].timestamp.timeIntervalSince(s[k].timestamp)) <= 30 {
+            all += 1
+            if isStill(s[j], c) { still += 1 }
+            j += step
+        }
+        return 2 * still >= all
+    }
+
+    /// Slow steady movement (a stroll through a market, a steep climb) keeps every fix within the radius of a
+    /// centre that follows it, so it would pass for a row of stays. A real stay drifts around one spot; this
+    /// one makes progress: the centres of its first, middle and last thirds (by time) lie in a row, the outer
+    /// two further apart than `travelDistance`.
+    static func travels(_ s: [GeoSample], _ f: Int, _ l: Int, _ c: SegmenterConfig) -> Bool {
+        let start = s[f].timestamp
+        let third = s[l].timestamp.timeIntervalSince(start) / 3
+        guard third > 0 else { return false }
+        var sums = [(lat: Double, lon: Double, n: Double)](repeating: (0, 0, 0), count: 3)
+        for k in f...l {
+            let part = min(2, Int(s[k].timestamp.timeIntervalSince(start) / third))
+            sums[part].lat += s[k].latitude
+            sums[part].lon += s[k].longitude
+            sums[part].n += 1
+        }
+        guard sums.allSatisfy({ $0.n > 0 }) else { return false }
+        let centres = sums.map { GeoPoint($0.lat / $0.n, $0.lon / $0.n) }
+        let reach = Geo.distance(centres[0], centres[2])
+        guard reach > c.travelDistance else { return false }
+        let first = Geo.distance(centres[0], centres[1]), second = Geo.distance(centres[1], centres[2])
+        return first + second <= 1.25 * reach && min(first, second) >= 0.25 * reach
     }
 
     /// Two stays close together are one visit when only a short wander separates them, or when everything

@@ -246,7 +246,10 @@ enum ActivityClassifier {
         let movingVehicle = Stats.trapezoid(v, 2.9, 6.0, 49, 85)
         let routeCarry = routeAuto * (1 - activeFoot) * (v < 0.9 ? 1.2 : 0.42)
         let carry = max(1.25 * auto, routeCarry) * Stats.trapezoid(broadSpeed, 1.1, 3, 89, 130)
-        let vehicle = max(movingVehicle, carry) * (1 + 1.8 * auto)
+        // A long crawl in a jam: slow for minutes, so nothing nearby moves fast enough to carry it, but
+        // CoreMotion is sure it is a vehicle, here and around.
+        let jam = 0.6 * auto * routeAuto * Stats.trapezoid(broadSpeed, -1, 0, 1.1, 3)
+        let vehicle = max(movingVehicle, carry, jam) * (1 + 1.8 * auto)
         let expressway = Stats.trapezoid(r.p95Speed, 16, 23, 40, 66)
         let trafficJitter = Stats.clamp((r.accelerationJitter - 0.45) / 0.6, 0, 1)
         s[.driving] = vehicle * (0.78 + 0.55 * expressway + 0.55 * trafficJitter + 2.8 * r.hardAccelerationShare)
