@@ -2,7 +2,7 @@ import Charts
 import SwiftUI
 
 /// The ski day header: a 2×2 grid of runs, vertical drop, top speed and ski distance (counting up when the day
-/// opens), the day's rhythm as bars (lifts up in slate, runs down in blue), and the lift summary.
+/// opens), the day's rhythm as bars with a legend (lifts up in slate, runs down in blue), and the lift summary.
 struct SkiDayCard: View {
     let items: [TimelineItem]
 
@@ -30,17 +30,20 @@ struct SkiDayCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 8) {
-                Image(systemName: "mountain.2.fill").font(.system(size: 11, weight: .semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "mountain.2.fill").font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(TransportMode.skiing.color)
-                InstrumentLabel(text: "Ski day")
+                    .accessibilityHidden(true)
+                Text("Ski day").font(Theme.sans(20, .semibold)).foregroundStyle(Theme.primary)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text("TOP \(Int(topAltitude.rounded())) M").font(Theme.num(10, .medium)).foregroundStyle(Theme.tertiary)
+                Text("Top \(Int(topAltitude.rounded()).formatted()) m")
+                    .font(Theme.num(13, .medium)).foregroundStyle(Theme.secondary)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 16) {
                 GridRow {
                     stat("Runs", Double(runs.count), Fmt.integer)
-                    stat("Vertical", vertical, { "\(Int($0.rounded()))" }, unit: "m")
+                    stat("Vertical", vertical, { Int($0.rounded()).formatted() }, unit: "m")
                 }
                 GridRow {
                     stat("Top speed", topSpeed * 3.6, { String(format: "%.1f", $0) }, unit: "km/h")
@@ -48,19 +51,43 @@ struct SkiDayCard: View {
                 }
             }
             if legs.count > 1 {
-                rhythm
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        legend(TransportMode.lift.color, "Lifts up")
+                        legend(TransportMode.skiing.color, "Runs down")
+                    }
+                    rhythm
+                }
             }
             HStack(spacing: 12) {
-                Text("\(lifts.count) lifts · \(Format.duration(liftTime))").font(Theme.num(11))
+                Text("\(count(lifts.count, "lift")) · \(Format.duration(liftTime))")
                 Spacer()
-                Text("\(lifts.filter { $0.detail == "Gondola" }.count) gondola · \(lifts.filter { $0.detail == "Chairlift" }.count) chair")
-                    .font(Theme.num(10))
-                    .foregroundStyle(Theme.tertiary)
+                Text(liftKinds)
             }
+            .font(Theme.num(13))
             .foregroundStyle(Theme.secondary)
+            .lineLimit(1)
         }
         .padding(16)
         .surfaceCard()
+    }
+
+    /// "3 gondolas · 6 chairlifts".
+    private var liftKinds: String {
+        let gondolas = lifts.filter { $0.detail == "Gondola" }.count
+        let chairs = lifts.filter { $0.detail == "Chairlift" }.count
+        return [gondolas > 0 ? count(gondolas, "gondola") : nil, chairs > 0 ? count(chairs, "chairlift") : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
+
+    private func legend(_ color: Color, _ title: String) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 1.5).fill(color).frame(width: 8, height: 8)
+            Text(title).font(Theme.sans(12)).foregroundStyle(Theme.secondary)
+        }
+        .accessibilityHidden(true)
     }
 
     /// Every lift (up) and run (down) of the day in order, so the rhythm of the day reads at a glance.
@@ -80,6 +107,9 @@ struct SkiDayCard: View {
         .chartYAxis(.hidden)
         .chartLegend(.hidden)
         .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Rhythm of the day")
+        .accessibilityValue("\(count(lifts.count, "lift")) up and \(count(runs.count, "run")) down, in order")
     }
 
     private func stat(_ label: String, _ value: Double, _ format: @escaping (Double) -> String,
@@ -91,10 +121,13 @@ struct SkiDayCard: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 if let unit {
-                    Text(unit).font(Theme.num(11, .medium)).foregroundStyle(Theme.secondary)
+                    Text(unit).font(Theme.num(13, .medium)).foregroundStyle(Theme.secondary)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(format(value) + (unit.map { " \($0)" } ?? ""))
     }
 }

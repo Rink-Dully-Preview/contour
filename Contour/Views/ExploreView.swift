@@ -55,13 +55,13 @@ struct ExploreView: View {
                 ExploreMilestones(badges: report.badges, celebrating: unlocked)
                 ExploreDistricts(districts: report.districts, select: selectDistrict)
                 if !report.recentCells.isEmpty {
-                    ExploreRecent(cells: report.recentCells, dates: model.fog.firstSeen, select: selectCell)
+                    ExploreRecent(cells: report.recentCells, dates: model.fog.firstSeen,
+                                  name: { placeName(near: FogGrid.center(of: $0)) }, select: selectCell)
                 }
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 40)
         }
-        .background(Theme.sheet)
         .scrollDisabled(!isFull)
         .scrollIndicators(.hidden)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -77,7 +77,7 @@ struct ExploreView: View {
             if !unlocked.isEmpty {
                 Label(unlocked.count == 1 ? "Milestone unlocked" : "\(unlocked.count) milestones unlocked",
                       systemImage: "sparkles")
-                    .font(Theme.num(14, .semibold))
+                    .font(Theme.sans(14, .semibold))
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .foregroundStyle(Theme.canvas)
                     .background(Theme.accent, in: Capsule())
@@ -93,7 +93,7 @@ struct ExploreView: View {
             let tile = FogGrid.coordinates(of: cell.key)
             let bounds = FogGrid.bounds(x: tile.x, y: tile.y, zoom: cell.zoom)
             let firstSeen = cell.zoom == FogGrid.zoom ? model.fog.firstSeen[cell.key] : nil
-            focus(Selection(title: "Travel cell", records: cell.records, firstSeen: firstSeen),
+            focus(Selection(title: placeName(near: bounds.center), records: cell.records, firstSeen: firstSeen),
                   on: bounds.center, span: min(1_000_000, max(350, bounds.widthMeters * 3)))
         }
         .onChange(of: ui.showHeatmap) { _, shown in
@@ -117,8 +117,14 @@ struct ExploreView: View {
 
     private func selectCell(_ key: UInt64) {
         let records = model.fog.heatmap.levels[FogGrid.zoom]?[key] ?? ExploreRecords()
-        focus(Selection(title: "Explored cell", records: records, firstSeen: model.fog.firstSeen[key]),
+        focus(Selection(title: placeName(near: FogGrid.center(of: key)), records: records, firstSeen: model.fog.firstSeen[key]),
               on: FogGrid.center(of: key), span: 350)
+    }
+
+    /// "Near Shibuya" from the districts found so far, or a plain "This spot".
+    private func placeName(near point: GeoPoint) -> String {
+        let tile = FogGrid.key(for: point, zoom: FogStore.localityZoom)
+        return model.fog.localities[tile].map { "Near \($0)" } ?? "This spot"
     }
 
     private func focus(_ selection: Selection, on point: GeoPoint, span: Double) {

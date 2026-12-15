@@ -1,4 +1,5 @@
 import MapKit
+import SwiftData
 import SwiftUI
 
 /// The dark 3D map: routes coloured only by transport mode, solid visit dots, the scrub marker and the fog layer.
@@ -9,7 +10,8 @@ struct ContourMapView: View {
     /// Shared with the HUD, which shows the compass and scale (the map's own would sit under the status bar).
     let scope: Namespace.ID
     @Environment(AppModel.self) private var model
-    @State private var fogPolygon: MKPolygon?
+    @State private var fogSheets: [FogLayer.Sheet] = []
+    @Query(sort: \Place.visitCount, order: .reverse) private var places: [Place]
 
     /// Steps of the draw-in animation; each step is drawn as a new map element (see `selectedRoute`).
     private static let drawSteps = 36
@@ -36,16 +38,38 @@ struct ContourMapView: View {
     }
 
     private var trips: [TimelineItem] { items.filter(\.isTrip) }
-    private var visits: [TimelineItem] { items.filter(\.isVisit) }
+    /// Visits to the same place (or within 60 m of each other) share one dot, so a return trip does not stack two.
+    private var visitGroups: [VisitGroup] {
+        ui.tab == .places ? [] : VisitGroup.make(items.filter(\.isVisit))
+    }
+    /// On the Places tab the map shows the places (the busiest 40) instead of the day's visits; the busiest six
+    /// are named, the rest once the map is close.
+    private var placePins: [Place] { ui.tab == .places ? Array(places.prefix(40)) : [] }
+
+    /// Which pins carry their name: the busiest six (all when close up), and never two whose labels would
+    /// collide (within about 6% of the visible height of each other).
+    private var namedPins: Set<UUID> {
+        let span = ui.visibleRegion?.span.latitudeDelta ?? 0.05
+        let gap = max(80, span * Geo.metersPerDegreeLatitude * 0.06)
+        var named: [Place] = []
+        for place in placePins where named.count < (showsVisitNames ? 40 : 6) {
+            if named.allSatisfy({ Geo.distance($0.center, place.center) > gap }) { named.append(place) }
+        }
+        return Set(named.map(\.id))
+    }
+    /// Names beside every dot once the map is close enough to read them (the selected one is always named).
+    private var showsVisitNames: Bool { (ui.visibleRegion?.span.latitudeDelta ?? 1) < 0.012 }
     private var selectedTrip: TimelineItem? { trips.first { $0.id == ui.selectedID } }
 
     var body: some View {
         MapReader { proxy in
             Map(position: $ui.camera, interactionModes: .all, scope: scope) {
-                if ui.showFog, let fog = fogPolygon {
-                    MapPolygon(fog)
-                        .foregroundStyle(Color.black.opacity(0.78))
-                        .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+                if ui.showFog {
+                    ForEach(fogSheets) { sheet in
+                        ForEach(sheet.polygons, id: \.self) { polygon in
+                            MapPolygon(polygon).foregroundStyle(Color.black.opacity(sheet.opacity))
+                        }
+                    }
                 }
                 if ui.showHeatmap {
                     HeatmapLayer(cells: model.fog.heatmapCells(in: ui.visibleRegion))
@@ -59,10 +83,18 @@ struct ContourMapView: View {
                         selectedRoute(for: layer.item)
                     }
                 }
-                ForEach(visits) { item in
-                    Annotation(item.title, coordinate: item.coordinate, anchor: .center) {
-                        VisitDot(selected: ui.selectedID == item.id, size: ui.selectedID == item.id ? 12 : 9)
-                            .onTapGesture { ui.select(item, skiDay: isSkiDay) }
+                let named = namedPins
+                ForEach(placePins) { place in
+                    Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
+                        PlacePin(place: place, showsName: named.contains(place.id))
+                            .onTapGesture { ui.showPlace(place) }
+                    }
+                }
+                .annotationTitles(.hidden)
+                ForEach(visitGroups) { group in
+                    Annotation(group.title, coordinate: group.coordinate, anchor: .center) {
+                        VisitPin(group: group, selectedID: ui.selectedID, showsName: showsVisitNames)
+                            .onTapGesture { ui.select(group.next(after: ui.selectedID), skiDay: isSkiDay) }
                     }
                 }
                 .annotationTitles(.hidden)
@@ -172,7 +204,7 @@ struct ContourMapView: View {
         let core = Theme.routeBlue.mix(with: item.mode.color, by: t)
         let under = Theme.routeCasing.mix(with: item.mode.color, by: t)
         let underOpacity = (dimmed ? 0.3 : 1) * (0.9 + (0.22 - 0.9) * t)
-        let coreOpacity = dimmed ? 0.32 : 1.0
+        let coreOpacity = dimmed ? (isSkiDay ? 0.25 : 0.32) : 1.0
         let width = CGFloat(3 - 0.4 * t)
         if g.hasEstimatedRuns {
             ForEach(Self.pieces(g, id: layer.id)) { piece in
@@ -181,14 +213,14 @@ struct ContourMapView: View {
                         .stroke(core.opacity(coreOpacity * Self.estimatedOpacity), style: Self.estimated(width: width))
                 } else {
                     MapPolyline(coordinates: piece.coordinates)
-                        .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 3.5 * t))
+                        .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 1.5 * t))
                     MapPolyline(coordinates: piece.coordinates)
                         .stroke(core.opacity(coreOpacity), style: Self.core(width: width, mode: item.mode))
                 }
             }
         } else {
             MapPolyline(coordinates: g.display)
-                .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 3.5 * t))
+                .stroke(under.opacity(underOpacity), style: Self.glow(width: 6.5 + 1.5 * t))
             MapPolyline(coordinates: g.display)
                 .stroke(core.opacity(coreOpacity), style: Self.core(width: width, mode: item.mode))
         }
@@ -213,7 +245,7 @@ struct ContourMapView: View {
         }
         ForEach(drawn) { part in
             MapPolyline(coordinates: part.coordinates)
-                .stroke(item.mode.color.opacity(0.22), style: Self.glow(width: 15))
+                .stroke(halo(item.mode), style: Self.glow(width: haloWidth))
             MapPolyline(coordinates: part.coordinates)
                 .stroke(item.mode.color, style: Self.core(width: 4.5, mode: item.mode))
         }
@@ -223,11 +255,23 @@ struct ContourMapView: View {
                     .stroke(item.mode.color.opacity(Self.estimatedOpacity), style: Self.estimated(width: 4))
             } else {
                 MapPolyline(coordinates: piece.coordinates)
-                    .stroke(item.mode.color.opacity(0.22), style: Self.glow(width: 15))
+                    .stroke(halo(item.mode), style: Self.glow(width: haloWidth))
                 MapPolyline(coordinates: piece.coordinates)
                     .stroke(item.mode.color, style: Self.core(width: 4.5, mode: item.mode))
             }
         }
+    }
+
+    /// Under the selected line: a soft glow on the dark map; on satellite (ski days) a thin dark casing instead,
+    /// since a glow over photographs reads as a smear. The glow narrows close up, where it would braid with
+    /// neighbouring lines.
+    private func halo(_ mode: TransportMode) -> Color {
+        isSkiDay ? Color.black.opacity(0.55) : mode.color.opacity(0.22)
+    }
+
+    private var haloWidth: CGFloat {
+        if isSkiDay { return 7.5 }
+        return ui.routeColorAmount >= 1 ? 10 : 15
     }
 
     /// Estimated stretches: dashed, a little dimmer. Round caps lengthen each dash by the line width, so 2 on / 7
@@ -247,36 +291,16 @@ struct ContourMapView: View {
         StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: mode.dash.map { CGFloat($0) })
     }
 
-    /// Fog: one polygon over (three times) the visible area, with every cleared rectangle cut out of it.
+    /// Fog over (three times) the visible area, with the cleared ground cut out as smooth openings.
     private func refreshFog() {
         // Only at city to country scale: zoomed out further (or before the first framing, when MapKit may show the
         // whole world) a fog polygon would reach past the poles and the date line.
         guard ui.showFog, let region = ui.visibleRegion, region.span.latitudeDelta < 30,
               region.span.longitudeDelta < 30, CLLocationCoordinate2DIsValid(region.center) else {
-            fogPolygon = nil
+            fogSheets = []
             return
         }
-        let c = region.center, s = region.span
-        let view = GeoBounds(minLatitude: c.latitude - s.latitudeDelta, maxLatitude: c.latitude + s.latitudeDelta,
-                             minLongitude: c.longitude - s.longitudeDelta, maxLongitude: c.longitude + s.longitudeDelta)
-        let holes = model.fog.clearedRectangles(in: view).map { r -> MKPolygon in
-            let corners = [
-                CLLocationCoordinate2D(latitude: r.maxLatitude, longitude: r.minLongitude),
-                CLLocationCoordinate2D(latitude: r.maxLatitude, longitude: r.maxLongitude),
-                CLLocationCoordinate2D(latitude: r.minLatitude, longitude: r.maxLongitude),
-                CLLocationCoordinate2D(latitude: r.minLatitude, longitude: r.minLongitude),
-            ]
-            return MKPolygon(coordinates: corners, count: corners.count)
-        }
-        let north = min(85, c.latitude + s.latitudeDelta * 3), south = max(-85, c.latitude - s.latitudeDelta * 3)
-        let west = max(-180, c.longitude - s.longitudeDelta * 3), east = min(180, c.longitude + s.longitudeDelta * 3)
-        let outer = [
-            CLLocationCoordinate2D(latitude: north, longitude: west),
-            CLLocationCoordinate2D(latitude: north, longitude: east),
-            CLLocationCoordinate2D(latitude: south, longitude: east),
-            CLLocationCoordinate2D(latitude: south, longitude: west),
-        ]
-        fogPolygon = MKPolygon(coordinates: outer, count: outer.count, interiorPolygons: holes)
+        fogSheets = FogLayer.sheets(cells: model.fog.cells, region: region)
     }
 
     /// Tapping near a route or a visit selects it.
@@ -313,5 +337,105 @@ struct ScrubMarker: View {
             Circle().strokeBorder(Color.white, lineWidth: 2).frame(width: 18, height: 18)
             Circle().fill(color).frame(width: 7, height: 7)
         }
+    }
+}
+
+/// One dot on the map for one or more visits to the same spot.
+struct VisitGroup: Identifiable {
+    let visits: [TimelineItem]
+    var id: UUID { visits[0].id }
+    var coordinate: CLLocationCoordinate2D { visits[0].coordinate }
+    var title: String { visits[0].title }
+
+    /// Taps cycle through the visits at a shared dot.
+    func next(after selected: UUID?) -> TimelineItem {
+        guard let i = visits.firstIndex(where: { $0.id == selected }) else { return visits[0] }
+        return visits[(i + 1) % visits.count]
+    }
+
+    static func make(_ visits: [TimelineItem]) -> [VisitGroup] {
+        var groups: [[TimelineItem]] = []
+        for visit in visits {
+            let match = groups.firstIndex { group in
+                let first = group[0]
+                if let a = first.place?.id, let b = visit.place?.id { return a == b }
+                return Geo.distance(first.center, visit.center) < 60
+            }
+            if let match { groups[match].append(visit) } else { groups.append([visit]) }
+        }
+        return groups.map(VisitGroup.init)
+    }
+}
+
+/// A visit dot with a 44 pt tap area, "×2" when visited more than once that day, and its name when selected or
+/// close up.
+struct VisitPin: View {
+    let group: VisitGroup
+    let selectedID: UUID?
+    let showsName: Bool
+
+    private var isSelected: Bool { group.visits.contains { $0.id == selectedID } }
+
+    var body: some View {
+        ZStack {
+            VisitDot(selected: isSelected, size: isSelected ? 13 : 11)
+            if group.visits.count > 1 {
+                Text("×\(group.visits.count)")
+                    .font(AppFont.fixed(.text, size: 10, weight: .bold, tabular: true))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 4)
+                    .background(Capsule().fill(Color.black))
+                    .offset(x: 13, y: -11)
+            }
+            if isSelected || showsName {
+                Text(group.title)
+                    .font(AppFont.fixed(.text, size: 12, weight: .semibold, tabular: false))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.black.opacity(0.72)))
+                    .offset(y: 24)
+            }
+        }
+        .frame(width: Theme.minTap, height: Theme.minTap)
+        .contentShape(Circle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(group.title)
+        .accessibilityValue(group.visits.count > 1 ? "\(group.visits.count) visits" : "Visit")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// A learned place on the Places tab's map: its category glyph in a dark disc, named, with a 44 pt tap area.
+struct PlacePin: View {
+    let place: Place
+    var showsName = true
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Image(systemName: place.listSymbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.black))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
+            Text(place.name)
+                .font(AppFont.fixed(.text, size: 11, weight: .semibold, tabular: false))
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.black.opacity(0.72)))
+                .opacity(showsName ? 1 : 0)
+        }
+        .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(place.name)
+        .accessibilityValue(place.visitCount == 1 ? "1 visit" : "\(place.visitCount) visits")
+        .accessibilityAddTraits(.isButton)
     }
 }
