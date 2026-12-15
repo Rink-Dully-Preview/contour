@@ -21,6 +21,7 @@ struct PlaceCandidate: Equatable {
 struct NamingResult: Equatable {
     var candidate: PlaceCandidate?
     var failure: String?
+    var retryable = false
 }
 
 /// Names stops. Free by default: Apple's MapKit points of interest, then a reverse geocode for an address-style
@@ -39,11 +40,30 @@ final class PlaceNamer {
     /// The latest naming problems, newest first (at most 40), for Settings → Debug.
     private(set) var log: [LogEntry] = []
 
+    private var active: [String: Task<NamingResult, Never>] = [:]
+    private var backoffUntil = Date.distantPast
+
     func name(for center: GeoPoint, radius: Double) async -> NamingResult {
+        let key = RouteMemory.cell(center)
+        if let hit = cache[key] { return NamingResult(candidate: hit) }
+        if let pending = active[key] { return await pending.value }
+        guard Date() >= backoffUntil else {
+            return NamingResult(candidate: nil, failure: "Naming temporarily paused. Will retry.", retryable: true)
+        }
+        let task = Task { await lookup(center, radius: radius) }
+        active[key] = task
+        let result = await task.value
+        active[key] = nil
+        if result.retryable { backoffUntil = Date().addingTimeInterval(300) }
+        return result
+    }
+
+    private func lookup(_ center: GeoPoint, radius: Double) async -> NamingResult {
         let key = RouteMemory.cell(center)
         if let hit = cache[key] { return NamingResult(candidate: hit) }
         let coordinate = CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude)
         var reasons: [String] = []
+        var retryable = false
         var result: PlaceCandidate?
         if let apiKey = KeychainStore.googlePlacesKey, !apiKey.isEmpty {
             // The cluster's own size plus a margin: a large building's centre can be well away from its entrance.
@@ -51,18 +71,37 @@ final class PlaceNamer {
             switch await GooglePlacesClient(apiKey: apiKey).nearest(to: coordinate, radius: reach) {
             case .success(let found?): result = found
             case .success(nil): reasons.append("Google: no places within \(Int(reach)) m")
-            case .failure(let error): reasons.append("Google: \(error.summary)")
+            case .failure(let error):
+                reasons.append("Google: \(error.summary)")
+                switch error {
+                case .network, .http(429, _), .http(500...599, _): retryable = true
+                default: break
+                }
             }
         } else {
             reasons.append("no Google key")
         }
         if result == nil {
-            result = await pointOfInterest(near: coordinate, radius: radius)
-            if result == nil { reasons.append("Apple Maps: no point of interest") }
+            do {
+                result = try await pointOfInterest(near: coordinate, radius: radius)
+                if result == nil { reasons.append("Apple Maps: no point of interest") }
+            } catch let error as MKError where error.code == .placemarkNotFound {
+                reasons.append("Apple Maps: no point of interest")
+            } catch {
+                reasons.append("Apple Maps: \(error.localizedDescription)")
+                retryable = true
+            }
         }
         if result == nil {
-            result = await reverseGeocode(coordinate)
-            if result == nil { reasons.append("no address") }
+            do {
+                result = try await reverseGeocode(coordinate)
+                if result == nil { reasons.append("no address") }
+            } catch let error as CLError where error.code == .geocodeFoundNoResult {
+                reasons.append("no address")
+            } catch {
+                reasons.append("Geocoder: \(error.localizedDescription)")
+                retryable = true
+            }
         }
         if var found = result {
             found.name = PlaceNames.clean(found.name)
@@ -70,20 +109,20 @@ final class PlaceNamer {
             cache[key] = found
             return NamingResult(candidate: found)
         }
-        return fail(reasons.joined(separator: " · "))
+        return fail(reasons.joined(separator: " · "), retryable: retryable)
     }
 
-    private func fail(_ reason: String) -> NamingResult {
+    private func fail(_ reason: String, retryable: Bool = false) -> NamingResult {
         log.insert(LogEntry(date: Date(), message: reason), at: 0)
         if log.count > 40 { log.removeLast(log.count - 40) }
-        return NamingResult(candidate: nil, failure: reason)
+        return NamingResult(candidate: nil, failure: reason, retryable: retryable)
     }
 
-    private func pointOfInterest(near c: CLLocationCoordinate2D, radius: Double) async -> PlaceCandidate? {
+    private func pointOfInterest(near c: CLLocationCoordinate2D, radius: Double) async throws -> PlaceCandidate? {
         let request = MKLocalPointsOfInterestRequest(center: c, radius: Stats.clamp(radius * 1.5, 50, 200))
         request.pointOfInterestFilter = MKPointOfInterestFilter(excluding: [.parking, .atm, .evCharger, .restroom,
                                                                             .gasStation])
-        guard let response = try? await MKLocalSearch(request: request).start() else { return nil }
+        let response = try await MKLocalSearch(request: request).start()
         let here = CLLocation(latitude: c.latitude, longitude: c.longitude)
         let best = response.mapItems.min { a, b in
             let da = here.distance(from: CLLocation(latitude: a.placemark.coordinate.latitude,
@@ -97,10 +136,10 @@ final class PlaceNamer {
                               coordinate: item.placemark.coordinate, source: "mapkit", locality: item.placemark.locality)
     }
 
-    private func reverseGeocode(_ c: CLLocationCoordinate2D) async -> PlaceCandidate? {
-        guard let marks = try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude,
-                                                                                    longitude: c.longitude)),
-              let mark = marks.first else { return nil }
+    private func reverseGeocode(_ c: CLLocationCoordinate2D) async throws -> PlaceCandidate? {
+        let location = CLLocation(latitude: c.latitude, longitude: c.longitude)
+        let marks = try await CLGeocoder().reverseGeocodeLocation(location)
+        guard let mark = marks.first else { return nil }
         let street = [mark.subThoroughfare, mark.thoroughfare].compactMap { $0 }.joined(separator: " ")
         let base = mark.areasOfInterest?.first ?? (street.isEmpty ? nil : street) ?? mark.subLocality ?? mark.name
         guard let n = base, !n.isEmpty else { return nil }
@@ -156,6 +195,7 @@ struct GooglePlacesClient {
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Bundle.main.bundleIdentifier, forHTTPHeaderField: "X-Ios-Bundle-Identifier")
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
         request.setValue("places.displayName,places.location,places.primaryType", forHTTPHeaderField: "X-Goog-FieldMask")
         let body: [String: Any] = [
@@ -191,10 +231,7 @@ enum KeychainStore {
     private static let service = "app.contour.keys"
     private static let googleAccount = "google-places"
 
-    static var googlePlacesKey: String? {
-        get { read(googleAccount) }
-        set { write(newValue, account: googleAccount) }
-    }
+    static var googlePlacesKey: String? { read(googleAccount) }
 
     private static func read(_ account: String) -> String? {
         let query: [String: Any] = [
@@ -209,17 +246,30 @@ enum KeychainStore {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func write(_ value: String?, account: String) {
+    static func setGooglePlacesKey(_ value: String?) throws {
+        let account = googleAccount
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(base as CFDictionary)
-        guard let value, !value.isEmpty, let data = value.data(using: .utf8) else { return }
-        var add = base
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        let status: OSStatus
+        if let value, !value.isEmpty {
+            let data = Data(value.utf8)
+            let update = [kSecValueData as String: data]
+            let existing = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+            if existing == errSecItemNotFound {
+                var add = base
+                add[kSecValueData as String] = data
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                status = SecItemAdd(add as CFDictionary, nil)
+            } else {
+                status = existing
+            }
+        } else {
+            status = SecItemDelete(base as CFDictionary)
+            if status == errSecItemNotFound { return }
+        }
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 }

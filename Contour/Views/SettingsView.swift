@@ -10,6 +10,9 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var googleKey = ""
+    @State private var confirmRebuild = false
+    @State private var rebuildMessage: String?
+    @State private var keyError: String?
     @State private var hasGoogleKey = KeychainStore.googlePlacesKey != nil
     @State private var shareURLs: [URL] = []
     @State private var showShare = false
@@ -17,6 +20,7 @@ struct SettingsView: View {
     @State private var frequency: Exporter.Frequency = .off
     @State private var folderName: String?
     @State private var message: String?
+    @AppStorage("ContourExportError") private var exportError = ""
     @State private var pickImport = false
 
     var body: some View {
@@ -93,6 +97,12 @@ struct SettingsView: View {
                     .buttonStyle(.bordered)
                 }
             }
+            if model.reducedAccuracy && model.location.isAuthorized {
+                Button("Recording paused · Enable Precise Location") { openSystemSettings() }
+            }
+            if model.authorization == .authorizedWhenInUse {
+                Button("Allow Always in Settings to resume after iOS closes Contour") { openSystemSettings() }
+            }
             row("Motion & fitness", motionText)
             HStack {
                 Text("Photos")
@@ -117,7 +127,18 @@ struct SettingsView: View {
         } header: {
             label("Data sources")
         } footer: {
-            Text("Everything stays on this iPhone. Contour has no account and no server.")
+            Text("Your timeline is stored on this iPhone. Apple Maps and Apple’s geocoder receive coordinates to name places. Exports go wherever you send them.")
+        }
+    }
+
+    private func updateKey(_ key: String?) {
+        do {
+            try KeychainStore.setGooglePlacesKey(key)
+            hasGoogleKey = key != nil
+            keyError = nil
+            googleKey = ""
+        } catch {
+            keyError = "Keychain update failed. \(error.localizedDescription)"
         }
     }
 
@@ -130,8 +151,7 @@ struct SettingsView: View {
                     Text("Saved on this iPhone").font(Theme.num(11)).foregroundStyle(Theme.secondary)
                 }
                 Button("Remove key", role: .destructive) {
-                    KeychainStore.googlePlacesKey = nil
-                    hasGoogleKey = false
+                    updateKey(nil)
                 }
             } else {
                 SecureField("Google Places API key (optional)", text: $googleKey)
@@ -141,16 +161,15 @@ struct SettingsView: View {
                 Button("Save key") {
                     let trimmed = googleKey.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
-                    KeychainStore.googlePlacesKey = trimmed
-                    googleKey = ""
-                    hasGoogleKey = true
+                    updateKey(trimmed)
                 }
                 .disabled(googleKey.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            if let keyError { Text(keyError).foregroundStyle(.red) }
         } header: {
             label("Place names")
         } footer: {
-            Text("Apple Maps names your stops for free. Add your own Google Places key only if you want Google's names; it is kept in the Keychain and sent only to Google.")
+            Text("Adding a key sends stop coordinates to Google Places for naming. Your key is stored in the Keychain.")
         }
     }
 
@@ -172,9 +191,13 @@ struct SettingsView: View {
                 }
             }
             Button("Export now") {
-                let urls = model.exporter.runScheduledExportIfDue(force: true)
-                message = urls.isEmpty ? "Nothing was written." : "Wrote \(urls.map(\.lastPathComponent).joined(separator: ", "))"
+                Task {
+                    let urls = await model.exporter.runScheduledExportIfDue(force: true)
+                    message = urls.isEmpty ? "Nothing was written." : "Wrote \(urls.map(\.lastPathComponent).joined(separator: ", "))"
+                }
             }
+            .disabled(model.isDemo)
+            if !exportError.isEmpty { Text(exportError).foregroundStyle(.red) }
             if let last = model.exporter.lastExport {
                 row("Last export", last.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
             }
@@ -188,13 +211,25 @@ struct SettingsView: View {
         }
     }
 
+    private func rebuildDay() {
+        do {
+            let rebuilt = try model.editor.rebuild(day: ui.day, context: model.classifierContext())
+            rebuildMessage = rebuilt.isEmpty ? "No complete recordings to rebuild." : "Rebuilt \(rebuilt.count) items."
+            Task { await model.enrich(rebuilt) }
+        } catch {
+            rebuildMessage = "Could not rebuild the day. \(error.localizedDescription)"
+        }
+    }
+
     private var timeline: some View {
         Section {
-            Button("Rebuild this day") {
-                model.editor.rebuild(day: ui.day, context: model.classifierContext())
-                message = "Rebuilt \(ui.day.formatted(.dateTime.month(.abbreviated).day())). Edited items were kept."
-            }
-            .disabled(model.isDemo)
+            Button("Rebuild this day") { confirmRebuild = true }
+                .disabled(model.isDemo || model.importer.isRunning)
+                .confirmationDialog("Replace this day’s unedited recordings from their fixes?",
+                                    isPresented: $confirmRebuild, titleVisibility: .visible) {
+                    Button("Rebuild this day", role: .destructive) { rebuildDay() }
+                }
+            if let rebuildMessage { Text(rebuildMessage).font(Theme.num(11)).foregroundStyle(Theme.secondary) }
         } header: {
             label("Timeline")
         } footer: {
@@ -243,15 +278,16 @@ struct SettingsView: View {
     }
 
     static func describe(_ s: TimelineImporter.Summary) -> String {
-        guard s.visits + s.trips > 0 else {
-            return s.skipped > 0 ? "Nothing new: all \(s.skipped) items are already in your timeline." : "No visits or trips in that export."
-        }
-        var text = "Added \(s.visits.formatted()) visits and \(s.trips.formatted()) trips"
+        var text = s.visits + s.trips == 0
+            ? "No new visits or trips"
+            : "Added \(s.visits.formatted()) visits and \(s.trips.formatted()) trips"
         if let first = s.first, let last = s.last {
             text += ", \(first.formatted(date: .abbreviated, time: .omitted)) to \(last.formatted(date: .abbreviated, time: .omitted))"
         }
         text += "."
         if s.skipped > 0 { text += " Skipped \(s.skipped.formatted()) that overlap your own recordings." }
+        if s.otherFiles > 0 { text += " Skipped \(s.otherFiles) unreadable or unrelated files." }
+        if s.warnings > 0 { text += " Skipped \(s.warnings) invalid records or fields." }
         return text
     }
 
@@ -261,17 +297,18 @@ struct SettingsView: View {
                 dismiss()
                 model.setDemo(on)
             }))
+            .disabled(model.importer.isRunning)
         } header: {
             label("Demo")
         } footer: {
-            Text("Shows synthetic days around Shibuya, Shinjuku, Yoyogi Park, Roppongi and a ski day at Happo-one, in a separate in-memory store. Your own timeline is not touched.")
+            Text("Shows synthetic days around Shibuya, Shinjuku, Yoyogi Park, Roppongi and a ski day at Happo-one, in a separate in-memory store. Recording pauses until you turn off demo data or relaunch Contour.")
         }
     }
 
     private var about: some View {
         Section {
             row("Version", Bundle.main.shortVersion)
-            row("Store", model.isDemo ? "Demo (memory)" : "On device")
+            row("Store", model.storageError != nil ? "Unavailable" : model.isDemo ? "Demo (memory)" : "On device")
         } header: {
             label("About")
         }

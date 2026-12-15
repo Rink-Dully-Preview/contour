@@ -18,8 +18,8 @@ Fog-of-World layer with % explored per ward, badges and a heatmap, monthly and y
   Yoyogi Park, Roppongi Hills) and a ski day at Happo-one, in a separate in-memory store. Their paths follow real
   streets, the Yamanote line, and Happo-one's lifts and pistes (`scripts/build_demo_routes.py`; rail index:
   `scripts/build_transit_index.py`; geometry © OpenStreetMap contributors, ODbL).
-- **Privacy:** location, motion, photos and health data never leave the phone. The optional Google Places key is typed
-  in Settings and kept in the Keychain; nothing secret is in this repository.
+- **Privacy:** The timeline is stored on your iPhone. Apple Maps and Apple’s geocoder receive coordinates for naming.
+  Adding a Google Places key in Settings (stored in the Keychain) sends stop coordinates to Google. Exports go wherever you send them.
 - **Design:** OLED black, #0A0A0C sheets with borderless #121214 cards, round glass map buttons, one spring (0.36 s,
   0.86 damping); Red Hat Display and Red Hat Text with tabular figures (SIL OFL). Routes are spline-smoothed, blue
   when zoomed out and in transport colours from 12 km camera distance in. Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

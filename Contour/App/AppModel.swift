@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import SwiftData
 import SwiftUI
+import UIKit
 import os
 
 /// Owns the store and wires the sensors to the timeline. One per app.
@@ -11,7 +12,10 @@ import os
 final class AppModel {
     static let shared = AppModel()
 
-    private(set) var container: ModelContainer
+    private(set) var storageError: String?
+    private var openedStore: ModelContainer?
+    // The timeline hierarchy is mounted only after opening a store.
+    var container: ModelContainer { openedStore! }
     private(set) var isDemo: Bool
     /// Changes when the store is swapped (demo on/off) so the UI rebuilds against the new store.
     private(set) var storeID = UUID()
@@ -20,6 +24,8 @@ final class AppModel {
     /// The newest filtered fix, for "distance from here" (nil until a fix arrives while recording).
     private(set) var lastFix: GeoPoint?
     var authorization: CLAuthorizationStatus = .notDetermined
+    private(set) var reducedAccuracy = false
+    @ObservationIgnored private var requestedPrecision = false
     var photosAuthorized = PhotoMatcher.isAuthorized
     var healthConnected = UserDefaults.standard.bool(forKey: AppSettings.healthRequested)
     private(set) var trackingEnabled: Bool
@@ -36,36 +42,51 @@ final class AppModel {
     let photos = PhotoMatcher()
     let health = HealthService()
     let stations = TransitStationIndex()
-    @ObservationIgnored private(set) var learner: PlaceLearner
-    @ObservationIgnored private(set) var recorder: TimelineRecorder
-    @ObservationIgnored private(set) var exporter: Exporter
-    @ObservationIgnored private(set) var routes: RouteMemoryStore
+    @ObservationIgnored private(set) var learner: PlaceLearner!
+    @ObservationIgnored private(set) var recorder: TimelineRecorder!
+    @ObservationIgnored private(set) var exporter: Exporter!
+    @ObservationIgnored private(set) var routes: RouteMemoryStore!
     @ObservationIgnored private var filter = KalmanFilter2D()
     private let log = Logger(subsystem: "app.contour", category: "app")
 
     private init() {
         let defaults = UserDefaults.standard
-        let demo = defaults.bool(forKey: AppSettings.demoMode)
+        // Only screenshot automation may opt into demo on launch.
+        let demo = ProcessInfo.processInfo.arguments.contains("-ContourDemo") && defaults.bool(forKey: AppSettings.demoMode)
+        defaults.removeObject(forKey: AppSettings.demoMode)
         isDemo = demo
         launchScreen = defaults.string(forKey: AppSettings.screen)
         trackingEnabled = defaults.object(forKey: AppSettings.trackingEnabled) as? Bool ?? false
-        let container = AppModel.makeContainer(demo: demo)
-        self.container = container
-        let learner = PlaceLearner(context: container.mainContext)
-        self.learner = learner
-        recorder = TimelineRecorder(context: container.mainContext, learner: learner)
-        exporter = Exporter(context: container.mainContext)
-        routes = RouteMemoryStore(context: container.mainContext)
         fog = FogStore(persistent: !demo)
+        openStore(demo: demo)
         wire()
-        if demo { loadDemo() }
     }
 
-    static func makeContainer(demo: Bool) -> ModelContainer {
-        if let c = try? ContourStore.makeContainer(inMemory: demo) { return c }
-        // A store that cannot be opened must not crash the app; fall back to memory and say so in the log.
-        Logger(subsystem: "app.contour", category: "app").error("persistent store failed; using memory")
-        return try! ContourStore.makeContainer(inMemory: true)
+    private func openStore(demo: Bool) {
+        do {
+            let store = try ContourStore.makeContainer(inMemory: demo)
+            openedStore = store
+            storageError = nil
+            isDemo = demo
+            learner = PlaceLearner(context: store.mainContext)
+            recorder = TimelineRecorder(context: store.mainContext, learner: learner)
+            exporter = Exporter(context: store.mainContext)
+            routes = RouteMemoryStore(context: store.mainContext)
+            configureRecorder()
+            storeID = UUID()
+            if demo { loadDemo() }
+        } catch {
+            storageError = error.localizedDescription
+            log.error("Could not open timeline store")
+        }
+    }
+
+    func retryStorage() {
+        openStore(demo: false)
+        guard storageError == nil else { return }
+        fog = FogStore(persistent: true)
+        startTimeline()
+        sceneBecameActive()
     }
 
     var context: ModelContext { container.mainContext }
@@ -74,7 +95,7 @@ final class AppModel {
     private func wire() {
         location.onLocations = { [weak self] locations in self?.handle(locations) }
         location.onVisit = { [weak self] visit in self?.recorder.ingest(visit: visit) }
-        location.onAuthorizationChange = { [weak self] status in self?.authorization = status }
+        location.onAuthorizationChange = { [weak self] _ in self?.updatePermission() }
         location.onPowerStateChange = { [weak self] state in self?.live.powerState = state }
         location.isNearTransit = { [weak self] point in
             self?.classifierContext().nearStation(point, within: 250) ?? false
@@ -84,7 +105,6 @@ final class AppModel {
             self.location.motionChanged(hint, confidence: self.motion.confidence)
         }
         authorization = location.authorization
-        configureRecorder()
     }
 
     /// What the classifier knows besides the fixes: MapKit stations seen so far, the bundled rail network
@@ -100,6 +120,7 @@ final class AppModel {
         recorder.onLive = { [weak self] status in
             guard let self else { return }
             var next = status
+            self.editor.applyOpenModes(to: &next)
             next.powerState = self.live.powerState
             next.isTracking = self.live.isTracking
             self.live = next
@@ -118,9 +139,15 @@ final class AppModel {
         BackgroundRefresh.register { [weak self] in self?.backgroundRefresh() }
         // Decode the bundled rail network off the main thread before the first trip needs it.
         Task.detached(priority: .utility) { _ = TransitNetwork.bundled }
-        if !isDemo {
+        startTimeline()
+    }
+
+    private func startTimeline() {
+        guard storageError == nil else { return }
+        if !isDemo && !UserDefaults.standard.bool(forKey: "ContourRepairedGhostsV2") {
             // Older builds could store 0 s / 0 m trips and split stays; fold them once, quietly.
             editor.repairGhosts(from: Date().addingTimeInterval(-60 * 86_400), to: Date())
+            UserDefaults.standard.set(true, forKey: "ContourRepairedGhostsV2")
         }
         if trackingEnabled && !isDemo { startSensors() }
         BackgroundRefresh.schedule()
@@ -133,9 +160,30 @@ final class AppModel {
     }
 
     private func startSensors() {
+        guard storageError == nil else { return }
         location.start()
-        motion.start()
-        live.isTracking = true
+        updatePermission()
+    }
+
+    private func updatePermission() {
+        authorization = location.authorization
+        reducedAccuracy = location.reducedAccuracy
+        guard storageError == nil, !isDemo else { return }
+        if location.isRunning { motion.start() } else { motion.stop() }
+        if live.isTracking != location.isRunning {
+            live.isTracking = location.isRunning
+            publishWidget()
+        }
+        guard trackingEnabled, location.isAuthorized, UIApplication.shared.applicationState == .active else { return }
+        if reducedAccuracy {
+            if !requestedPrecision {
+                requestedPrecision = true
+                location.requestPrecision()
+            }
+        } else if authorization == .authorizedWhenInUse && !UserDefaults.standard.bool(forKey: "ContourAskedAlways") {
+            UserDefaults.standard.set(true, forKey: "ContourAskedAlways")
+            location.requestAuthorization()
+        }
     }
 
     private func stopSensors() {
@@ -158,31 +206,38 @@ final class AppModel {
     }
 
     func sceneBecameActive() {
+        // A store that could not open (most often a launch before the first unlock) is retried, not left closed.
+        guard storageError == nil else { return retryStorage() }
         authorization = location.authorization
         photosAuthorized = PhotoMatcher.isAuthorized
         if !isDemo {
             location.resume()
+            updatePermission()
             recorder.processTail()
             Task { await fog.resolveLocalities() }
             Task { await retryNaming() }
+            retryHealth()
         }
     }
 
     func sceneEnteredBackground() {
+        guard storageError == nil else { return }
         guard !isDemo else { return }
         recorder.flushExplored()
         recorder.flush()
         fog.save()
-        exporter.runScheduledExportIfDue()
+        if let exporter { Task { await exporter.runScheduledExportIfDue() } }
         BackgroundRefresh.schedule()
     }
 
     func backgroundRefresh() {
+        guard storageError == nil else { return retryStorage() }
         guard !isDemo else { return }
         location.resume()
+        updatePermission()
         recorder.flushExplored()
         recorder.processTail()
-        exporter.runScheduledExportIfDue()
+        if let exporter { Task { await exporter.runScheduledExportIfDue() } }
         fog.save()
         publishWidget()
     }
@@ -190,27 +245,20 @@ final class AppModel {
     // MARK: Demo
 
     func setDemo(_ on: Bool) {
-        guard on != isDemo else { return }
-        if on { stopSensors() }
-        isDemo = on
-        UserDefaults.standard.set(on, forKey: AppSettings.demoMode)
-        container = AppModel.makeContainer(demo: on)
-        learner = PlaceLearner(context: container.mainContext)
-        recorder = TimelineRecorder(context: container.mainContext, learner: learner)
-        exporter = Exporter(context: container.mainContext)
-        routes = RouteMemoryStore(context: container.mainContext)
-        fog = FogStore(persistent: !on)
-        filter = KalmanFilter2D()
-        configureRecorder()
+        guard storageError == nil, !importer.isRunning, on != isDemo else { return }
         if on {
-            loadDemo()
-        } else {
-            demoGeneration += 1
-            demoLoading = false
-            stations.seeded = []
-            if trackingEnabled { startSensors() }
+            stopSensors()
+            recorder.flush()
+            fog.save()
         }
-        storeID = UUID()
+        demoGeneration += 1
+        demoLoading = false
+        stations.seeded = []
+        filter = KalmanFilter2D()
+        openStore(demo: on)
+        guard storageError == nil else { return }
+        fog = FogStore(persistent: !on)
+        if !on && trackingEnabled { startSensors() }
     }
 
     private func loadDemo() {
@@ -253,61 +301,71 @@ final class AppModel {
         }
     }
 
-    /// Names, photos, health numbers and station lookups for items that just closed.
+    /// A lookup can outlive a store swap or an item deletion.
+    private func current(_ item: TimelineItem) -> Bool {
+        storageError == nil && !isDemo && item.modelContext === context && !item.isDeleted
+    }
+
     func enrich(_ items: [TimelineItem]) async {
+        guard storageError == nil, !isDemo else { return }
+        let destination = context
         for item in items {
+            guard destination === context else { return }
+            guard current(item) else { continue }
             if item.isVisit && item.place == nil {
                 await name(item)
             }
+            guard current(item) else { continue }
             if item.isTrip && item.mode.isMotorised {
                 if let a = item.leadIn { await stations.prefetch(around: a) }
+                guard current(item) else { continue }
                 if let b = item.sortedSamples.last?.point { await stations.prefetch(around: b) }
             }
+            guard current(item) else { continue }
             if PhotoMatcher.isAuthorized && item.photosFetchedAt == nil {
-                item.photoIDs = photos.assetIDs(for: item)
+                item.photoIDs = photos.sortedNewestFirst(Array(Set(item.photoIDs + photos.assetIDs(for: item))))
                 item.photosFetchedAt = Date()
             }
-            if healthConnected && item.healthFetchedAt == nil {
-                let m = await health.metrics(from: item.startDate, to: item.endDate)
-                item.steps = m.steps
-                item.activeEnergy = m.activeEnergy
-                item.flightsClimbed = m.flightsClimbed
-                item.heartRateAverage = m.heartRateAverage
-                item.heartRateMax = m.heartRateMax
-                item.healthFetchedAt = Date()
-            }
+            if item.healthFetchedAt == nil { await refreshHealth(for: item) }
         }
-        try? context.save()
+        guard destination === context else { return }
+        try? destination.save()
         fog.save()
     }
 
     /// Names visits that matched no known place, in the given order, one lookup at a time. Each new place also
     /// claims later visits in its cluster, so a few hundred lookups name most of an imported history.
     func nameVisits(_ visits: [TimelineItem], limit: Int) async {
+        guard storageError == nil, !isDemo else { return }
+        let destination = context
         var lookups = 0
-        for item in visits where item.place == nil {
+        for item in visits {
+            guard context === destination else { return }
+            guard current(item), item.place == nil else { continue }
             if learner.attach(item) != nil { continue }
             guard lookups < limit else { break }
             lookups += 1
             await name(item)
-            if lookups % 20 == 0 { try? context.save() }
-            try? await Task.sleep(for: .milliseconds(250))
+            guard destination === context else { return }
+            if lookups % 20 == 0 { try? destination.save() }
+            try? await Task.sleep(for: .seconds(2))
         }
-        try? context.save()
+        if destination === context { try? destination.save() }
     }
 
     /// Names one unnamed visit: a known place first, then a lookup. A failure is recorded on the visit (shown
     /// in its detail) and retried later with a growing pause, instead of being forgotten.
     func name(_ item: TimelineItem) async {
-        guard item.isVisit, item.place == nil else { return }
+        guard current(item), item.isVisit, item.place == nil else { return }
         if learner.attach(item) != nil {
             item.namingFailure = nil
             return
         }
-        let result = await namer.name(for: item.center, radius: item.radius)
-        item.namingAttempts += 1
+        if let last = item.namingAttemptedAt, Date().timeIntervalSince(last) < 300 { return }
         item.namingAttemptedAt = Date()
-        guard item.place == nil else { return }
+        let result = await namer.name(for: item.center, radius: item.radius)
+        guard current(item), item.place == nil, item.isVisit else { return }
+        if !result.retryable { item.namingAttempts += 1 }
         if let candidate = result.candidate {
             learner.createPlace(for: item, name: candidate.name, category: candidate.category,
                                 source: candidate.source, locality: candidate.locality)
@@ -317,14 +375,18 @@ final class AppModel {
         }
     }
 
-    /// Asks again for visits of the last 30 days that still have no name: at most 20 per call, each after a
+    /// Retry recent visits and older imports that already started naming, at most 20 per call, after a
     /// pause that doubles with every attempt (5 min, 10 min, … up to a day), five attempts at most.
     func retryNaming() async {
+        guard storageError == nil, !isDemo, !retryingNames else { return }
+        retryingNames = true
+        defer { retryingNames = false }
+        let destination = context
         let now = Date()
         let since = now.addingTimeInterval(-30 * 86_400)
         let visitRaw = SegmentDraft.Kind.visit.rawValue
         let descriptor = FetchDescriptor<TimelineItem>(predicate: #Predicate {
-            $0.kindRaw == visitRaw && $0.isClosed == true && $0.startDate > since
+            $0.kindRaw == visitRaw && $0.isClosed == true && ($0.startDate > since || $0.namingFailure != nil)
         }, sortBy: [SortDescriptor(\.startDate, order: .reverse)])
         let due = ((try? context.fetch(descriptor)) ?? []).filter { item in
             guard item.place == nil, item.namingAttempts < 5 else { return false }
@@ -332,10 +394,11 @@ final class AppModel {
             return item.namingAttemptedAt.map { now.timeIntervalSince($0) >= wait } ?? true
         }
         for item in due.prefix(20) {
+            guard destination === context else { return }
             await name(item)
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .seconds(2))
         }
-        if !due.isEmpty { try? context.save() }
+        if destination === context && !due.isEmpty { try? destination.save() }
     }
 
     // MARK: Debug traces
@@ -362,9 +425,46 @@ final class AppModel {
         try? context.save()
     }
 
+    @ObservationIgnored private var retryingNames = false
+    @ObservationIgnored private var retryingHealth = false
+    @ObservationIgnored private var fetchingHealth = Set<UUID>()
+
+    /// HealthKit may be inaccessible even while Core Location is recording.
+    func retryHealth() {
+        guard storageError == nil, !isDemo, healthConnected, !retryingHealth,
+              UIApplication.shared.isProtectedDataAvailable else { return }
+        let destination = context
+        retryingHealth = true
+        Task { await retryPendingHealth(in: destination) }
+    }
+
+    private func pendingHealth(in destination: ModelContext) throws -> [TimelineItem] {
+        let missing = #Predicate<TimelineItem> { item in
+            item.isClosed == true && item.healthFetchedAt == nil && item.importSource == nil
+        }
+        let newest = SortDescriptor<TimelineItem>(\.endDate, order: .reverse)
+        var query = FetchDescriptor<TimelineItem>(predicate: missing, sortBy: [newest])
+        query.fetchLimit = 100
+        return try destination.fetch(query)
+    }
+
+    private func retryPendingHealth(in destination: ModelContext) async {
+        defer { retryingHealth = false }
+        guard destination === context, let pending = try? pendingHealth(in: destination) else { return }
+        for item in pending {
+            guard destination === context, UIApplication.shared.isProtectedDataAvailable else { return }
+            guard current(item), item.healthFetchedAt == nil, item.endDate > item.startDate else { continue }
+            await refreshHealth(for: item)
+        }
+    }
+
     func refreshHealth(for item: TimelineItem) async {
-        guard healthConnected else { return }
-        let m = await health.metrics(from: item.startDate, to: item.endDate)
+        guard healthConnected, current(item) else { return }
+        let id = item.id, start = item.startDate, end = item.endDate
+        guard fetchingHealth.insert(id).inserted else { return }
+        defer { fetchingHealth.remove(id) }
+        guard let m = try? await health.metrics(from: start, to: end), current(item),
+              item.startDate == start, item.endDate == end else { return }
         item.steps = m.steps
         item.activeEnergy = m.activeEnergy
         item.flightsClimbed = m.flightsClimbed

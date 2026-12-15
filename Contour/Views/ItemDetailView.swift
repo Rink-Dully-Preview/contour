@@ -13,6 +13,9 @@ struct ItemDetailView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmDelete = false
+    @State private var editUndo: ItemEditUndo?
+    @State private var confirmEdit = false
+    @State private var mergeTarget: TimelineItem?
 
     private var geometry: RouteGeometry { ui.geometry(for: item) }
     private var index: Int? { items.firstIndex { $0.id == item.id } }
@@ -39,6 +42,16 @@ struct ItemDetailView: View {
                     placeButton(place)
                 }
                 actions
+                if let undo = editUndo, undo.itemID == item.id {
+                    Button("Undo edit") {
+                        undo.undo(using: model.editor)
+                        editUndo = nil
+                    }
+                    .task(id: undo.id) {
+                        try? await Task.sleep(for: .seconds(8))
+                        if !Task.isCancelled && editUndo?.id == undo.id { editUndo = nil }
+                    }
+                }
                 footer
             }
             .padding(.horizontal, 18)
@@ -64,6 +77,11 @@ struct ItemDetailView: View {
                 model.editor.delete(item)
             }
         }
+        .confirmationDialog(mergeTarget == nil ? "Convert this item?" : "Merge these two items?",
+                            isPresented: $confirmEdit, titleVisibility: .visible) {
+            Button(mergeTarget == nil ? "Convert" : "Merge", role: .destructive) { performEdit() }
+        }
+        .onChange(of: ui.modeUndo?.id) { _, id in if id != nil { editUndo = nil } }
         .task(id: item.id) {
             if item.healthFetchedAt == nil { await model.refreshHealth(for: item) }
         }
@@ -230,12 +248,36 @@ struct ItemDetailView: View {
         return Fmt.km
     }
 
+    private func requestEdit(merging target: TimelineItem? = nil) {
+        mergeTarget = target
+        confirmEdit = true
+    }
+
+    private func performEdit() {
+        guard item.isClosed, item.modelContext === model.context else { return }
+        if let target = mergeTarget {
+            guard target.modelContext === model.context, target.isClosed,
+                  target === previous || target === next else { return }
+        }
+        ui.modeUndo = nil
+        editUndo = ItemEditUndo(item: item, merging: mergeTarget) {
+            if let target = mergeTarget {
+                model.editor.merge(keep: item, absorb: target)
+            } else {
+                model.editor.convert(item, to: item.isVisit ? .trip : .visit)
+            }
+            return nil
+        }
+    }
+
     private var actions: some View {
         VStack(spacing: 0) {
             Hairline()
             HStack(spacing: 0) {
                 HairlineAction(title: "Rename", symbol: "character.cursor.ibeam") {
                     newName = item.isVisit ? (item.place?.name ?? "") : item.title
+                    editUndo = nil
+                    ui.modeUndo = nil
                     renaming = true
                 }
                 if item.isTrip {
@@ -249,7 +291,7 @@ struct ItemDetailView: View {
                             }
                         }
                         Divider()
-                        Button("It was a visit") { model.editor.convert(item, to: .visit) }
+                        Button("It was a visit") { requestEdit() }.disabled(!item.isClosed)
                     } label: {
                         VStack(spacing: 6) {
                             Image(systemName: item.mode.symbol).font(.system(size: 15))
@@ -261,8 +303,9 @@ struct ItemDetailView: View {
                     }
                 } else {
                     HairlineAction(title: "Trip", symbol: "arrow.triangle.swap") {
-                        model.editor.convert(item, to: .trip)
+                        requestEdit()
                     }
+                    .disabled(!item.isClosed)
                 }
                 HairlineAction(title: "Split", symbol: "scissors") {
                     let date: Date
@@ -271,18 +314,21 @@ struct ItemDetailView: View {
                     } else {
                         date = item.startDate.addingTimeInterval(item.duration / 2)
                     }
-                    model.editor.split(item, at: date)
+                    guard date.timeIntervalSince(item.startDate) > 20, item.endDate.timeIntervalSince(date) > 20 else { return }
+                    ui.modeUndo = nil
+                    editUndo = ItemEditUndo(item: item) { model.editor.split(item, at: date) }
                     ui.scrub(to: nil, in: geometry)
                 }
+                .disabled(!item.isClosed)
                 HairlineAction(title: "Merge ↑", symbol: "arrow.up.to.line") {
-                    if let p = previous { model.editor.merge(keep: item, absorb: p) }
+                    if let p = previous { requestEdit(merging: p) }
                 }
-                .disabled(previous == nil)
+                .disabled(!item.isClosed || previous?.isClosed != true)
                 .opacity(previous == nil ? 0.35 : 1)
                 HairlineAction(title: "Merge ↓", symbol: "arrow.down.to.line") {
-                    if let n = next { model.editor.merge(keep: item, absorb: n) }
+                    if let n = next { requestEdit(merging: n) }
                 }
-                .disabled(next == nil)
+                .disabled(!item.isClosed || next?.isClosed != true)
                 .opacity(next == nil ? 0.35 : 1)
                 HairlineAction(title: "Delete", symbol: "trash", role: .destructive) {
                     confirmDelete = true

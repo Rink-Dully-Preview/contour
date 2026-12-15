@@ -39,7 +39,13 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
     }
 
     var authorization: CLAuthorizationStatus { manager.authorizationStatus }
-    var hasAlways: Bool { manager.authorizationStatus == .authorizedAlways }
+    var reducedAccuracy: Bool { manager.accuracyAuthorization == .reducedAccuracy }
+    private var canRecord: Bool { isAuthorized && !reducedAccuracy }
+
+    func requestPrecision() {
+        guard isAuthorized, reducedAccuracy else { return }
+        manager.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "TimelineRecording")
+    }
     var isAuthorized: Bool {
         manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse
     }
@@ -59,7 +65,7 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
             requestAuthorization()
             return
         }
-        guard !isRunning else { return }
+        guard canRecord, !isRunning else { return }
         isRunning = true
         manager.allowsBackgroundLocationUpdates = true
         manager.pausesLocationUpdatesAutomatically = false
@@ -74,6 +80,10 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
 
     func stop() {
         wantsTracking = false
+        suspend()
+    }
+
+    private func suspend() {
         isRunning = false
         manager.stopUpdatingLocation()
         manager.stopMonitoringVisits()
@@ -89,7 +99,11 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
     /// The app came to the foreground (or was relaunched in the background): re-arm the session and the
     /// location settings for the current state. Safe to call any number of times.
     func resume() {
-        guard wantsTracking, isAuthorized else { return }
+        guard wantsTracking else { return }
+        guard canRecord else {
+            if isRunning { suspend() }
+            return
+        }
         guard isRunning else { return start() }
         if backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
         manager.allowsBackgroundLocationUpdates = true
@@ -177,12 +191,14 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         MainActor.assumeIsolated {
+            guard self.isRunning, self.canRecord else { return }
             self.onLocations?(locations)
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
         MainActor.assumeIsolated {
+            guard self.isRunning, self.canRecord else { return }
             if visit.departureDate != .distantFuture { self.wake() }
             self.onVisit?(visit)
         }
@@ -205,8 +221,8 @@ final class LocationEngine: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         MainActor.assumeIsolated {
             let status = manager.authorizationStatus
+            self.resume()
             self.onAuthorizationChange?(status)
-            if self.wantsTracking && !self.isRunning && self.isAuthorized { self.start() }
         }
     }
 

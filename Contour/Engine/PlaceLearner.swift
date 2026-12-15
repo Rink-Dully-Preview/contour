@@ -24,6 +24,11 @@ final class PlaceLearner {
     }
 
     func link(_ visit: TimelineItem, to place: Place) {
+        Self.link(visit, to: place)
+    }
+
+    /// Both rows belong to the caller's context, including the import worker's private context.
+    nonisolated static func link(_ visit: TimelineItem, to place: Place) {
         let learned = PlaceClusterer.learn(place.known, visitCenter: visit.center, visitRadius: visit.radius)
         place.latitude = learned.center.latitude
         place.longitude = learned.center.longitude
@@ -71,6 +76,7 @@ final class PlaceLearner {
     func rename(_ visit: TimelineItem, to name: String) {
         let trimmed = PlaceNames.clean(name)
         guard !trimmed.isEmpty, visit.isVisit else { return }
+        var affected = Set([visit.place].compactMap { $0 })
         let place: Place
         if let existing = visit.place, PlaceNames.same(existing.name, trimmed) {
             existing.name = trimmed
@@ -101,12 +107,22 @@ final class PlaceLearner {
         for other in visits(near: place.center, within: reach) where other.id != visit.id {
             if let current = other.place {
                 if current.id == place.id || current.isUserNamed { continue }
-                current.visitCount = max(0, current.visitCount - 1)
+                affected.insert(current)
             }
             other.place = place
-            place.visitCount += 1
         }
+        affected.insert(place)
+        for changed in affected { refreshTotals(changed) }
         try? context.save()
+    }
+
+    /// Relinking a visit may move either endpoint as well as the count.
+    func refreshTotals(_ place: Place) {
+        let visits = place.visits.filter { !$0.isDeleted && $0.isVisit && $0.place === place }
+        place.visitCount = visits.count
+        place.totalDuration = visits.reduce(0) { $0 + $1.duration }
+        place.firstVisit = visits.map(\.startDate).min()
+        place.lastVisit = visits.map(\.endDate).max()
     }
 
     func visits(near center: GeoPoint, within meters: Double) -> [TimelineItem] {

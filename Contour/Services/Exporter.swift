@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 
 /// JSON and GPX export: on demand (share sheet or Files), and on a schedule into a folder the person picked
 /// once (iCloud Drive or anywhere in Files), kept with a security-scoped bookmark. No server involved.
@@ -25,7 +26,11 @@ final class Exporter {
     }
 
     func document(from start: Date, to end: Date) -> ExportDocument {
-        let items = context.items(from: start, to: end)
+        Self.document(items: context.items(from: start, to: end), places: context.allPlaces(), from: start, to: end)
+    }
+
+    nonisolated private static func document(items: [TimelineItem], places all: [Place],
+                                             from start: Date, to end: Date) -> ExportDocument {
         let exportItems = items.map { item -> ExportItem in
             let samples = item.sortedSamples.map {
                 ExportSample(t: $0.timestamp, lat: $0.latitude, lon: $0.longitude, alt: $0.altitude, spd: $0.speed,
@@ -43,7 +48,7 @@ final class Exporter {
                               photoCount: item.photoIDs.count, samples: samples)
         }
         let placeIDs = Set(items.compactMap { $0.place?.id })
-        let places = context.allPlaces().filter { placeIDs.contains($0.id) }.map {
+        let places = all.filter { placeIDs.contains($0.id) }.map {
             ExportPlace(id: $0.id, name: $0.name, latitude: $0.latitude, longitude: $0.longitude, radius: $0.radius,
                         visitCount: $0.visitCount, isUserNamed: $0.isUserNamed)
         }
@@ -53,7 +58,10 @@ final class Exporter {
 
     /// Writes `<base>.json` and `<base>.gpx` into a folder and returns their URLs.
     func write(from start: Date, to end: Date, into folder: URL, baseName: String) throws -> [URL] {
-        let doc = document(from: start, to: end)
+        try Self.write(document(from: start, to: end), into: folder, baseName: baseName)
+    }
+
+    nonisolated private static func write(_ doc: ExportDocument, into folder: URL, baseName: String) throws -> [URL] {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let json = folder.appendingPathComponent("\(baseName).json")
         let gpx = folder.appendingPathComponent("\(baseName).gpx")
@@ -69,7 +77,7 @@ final class Exporter {
         return try write(from: start, to: end, into: folder, baseName: Self.baseName(start, end))
     }
 
-    static func baseName(_ start: Date, _ end: Date) -> String {
+    nonisolated static func baseName(_ start: Date, _ end: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -111,24 +119,61 @@ final class Exporter {
         return url
     }
 
-    /// Exports everything since the last export into the chosen folder (or the app's Documents) when it is due.
+    private var exporting = false
+    private var backgroundID: UIBackgroundTaskIdentifier = .invalid
+
+    private func endBackgroundTime() {
+        guard backgroundID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundID)
+        backgroundID = .invalid
+    }
+
+    /// Use an independent context and only advance past completed rows after both files are durable.
     @discardableResult
-    func runScheduledExportIfDue(now: Date = Date(), force: Bool = false) -> [URL] {
-        guard let interval = frequency.interval ?? (force ? 86_400 : nil) else { return [] }
-        let last = lastExport ?? Calendar.current.startOfDay(for: now).addingTimeInterval(-interval)
-        guard force || now.timeIntervalSince(last) >= interval else { return [] }
-        let start = last, end = now
-        var urls: [URL] = []
-        if let folder = resolveFolder() {
-            let scoped = folder.startAccessingSecurityScopedResource()
-            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-            urls = (try? write(from: start, to: end, into: folder, baseName: Self.baseName(start, end))) ?? []
-        } else if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            urls = (try? write(from: start, to: end, into: documents.appendingPathComponent("Exports"),
-                               baseName: Self.baseName(start, end))) ?? []
+    func runScheduledExportIfDue(now: Date = Date(), force: Bool = false) async -> [URL] {
+        guard !exporting, let interval = frequency.interval ?? (force ? 86_400 : nil) else { return [] }
+        let start = lastExport ?? Calendar.current.startOfDay(for: now).addingTimeInterval(-interval)
+        guard force || now.timeIntervalSince(start) >= interval else { return [] }
+        exporting = true
+        backgroundID = UIApplication.shared.beginBackgroundTask(withName: "Contour export") { [weak self] in
+            Task { @MainActor in self?.endBackgroundTime() }
         }
-        if !urls.isEmpty { lastExport = now }
-        return urls
+        defer { endBackgroundTime(); exporting = false }
+        let store = context.container
+        do {
+            try context.save()
+            let folder: URL
+            if UserDefaults.standard.data(forKey: AppSettings.exportBookmark) != nil {
+                guard let selected = resolveFolder() else { throw CocoaError(.fileWriteNoPermission) }
+                folder = selected
+            } else {
+                folder = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: true).appendingPathComponent("Exports")
+            }
+            let (urls, through) = try await Task.detached(priority: .utility) { () throws -> ([URL], Date) in
+                let worker = ModelContext(store)
+                var open = FetchDescriptor<TimelineItem>(predicate: #Predicate { $0.isClosed == false },
+                                                         sortBy: [SortDescriptor(\.startDate)])
+                open.fetchLimit = 1
+                let end = min(now, try worker.fetch(open).first?.startDate ?? now)
+                guard end > start else { return ([], start) }
+                let rows = try worker.fetch(FetchDescriptor<TimelineItem>(predicate: #Predicate {
+                    $0.startDate >= start && $0.startDate < end && $0.isClosed == true
+                }, sortBy: [SortDescriptor(\.startDate)]))
+                let places = try worker.fetch(FetchDescriptor<Place>())
+                let doc = Self.document(items: rows, places: places, from: start, to: end)
+                let scoped = folder.startAccessingSecurityScopedResource()
+                defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+                let name = Self.baseName(start, end) + "-\(Int(end.timeIntervalSince1970))"
+                return (try Self.write(doc, into: folder, baseName: name), end)
+            }.value
+            if !urls.isEmpty { lastExport = through }
+            UserDefaults.standard.removeObject(forKey: "ContourExportError")
+            return urls
+        } catch {
+            UserDefaults.standard.set(error.localizedDescription, forKey: "ContourExportError")
+            return []
+        }
     }
 }
 

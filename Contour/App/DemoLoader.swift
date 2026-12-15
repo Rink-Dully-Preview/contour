@@ -37,7 +37,7 @@ enum DemoLoader {
         let container = model.container
         let context = container.mainContext
         let fog = model.fog
-        let learner = model.learner
+        let learner: PlaceLearner = model.learner
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         model.stations.seeded = DemoScenario.stations
