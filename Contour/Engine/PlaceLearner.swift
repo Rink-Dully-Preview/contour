@@ -24,6 +24,11 @@ final class PlaceLearner {
     }
 
     func link(_ visit: TimelineItem, to place: Place) {
+        Self.link(visit, to: place)
+    }
+
+    /// Both rows belong to the caller's context, including the import worker's private context.
+    nonisolated static func link(_ visit: TimelineItem, to place: Place) {
         let learned = PlaceClusterer.learn(place.known, visitCenter: visit.center, visitRadius: visit.radius)
         place.latitude = learned.center.latitude
         place.longitude = learned.center.longitude

@@ -15,6 +15,7 @@ let package = Package(
             sources: [
                 "Engine/Geo.swift",
                 "Engine/GoogleTimelineImport.swift",
+                "Engine/ImportCoverage.swift",
                 "Engine/GoogleTimelineRecords.swift",
                 "Engine/GoogleTimelineConverter.swift",
                 "Engine/KalmanFilter.swift",

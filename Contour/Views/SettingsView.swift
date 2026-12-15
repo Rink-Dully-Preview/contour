@@ -263,15 +263,16 @@ struct SettingsView: View {
     }
 
     static func describe(_ s: TimelineImporter.Summary) -> String {
-        guard s.visits + s.trips > 0 else {
-            return s.skipped > 0 ? "Nothing new: all \(s.skipped) items are already in your timeline." : "No visits or trips in that export."
-        }
-        var text = "Added \(s.visits.formatted()) visits and \(s.trips.formatted()) trips"
+        var text = s.visits + s.trips == 0
+            ? "No new visits or trips"
+            : "Added \(s.visits.formatted()) visits and \(s.trips.formatted()) trips"
         if let first = s.first, let last = s.last {
             text += ", \(first.formatted(date: .abbreviated, time: .omitted)) to \(last.formatted(date: .abbreviated, time: .omitted))"
         }
         text += "."
         if s.skipped > 0 { text += " Skipped \(s.skipped.formatted()) that overlap your own recordings." }
+        if s.otherFiles > 0 { text += " Skipped \(s.otherFiles) unreadable or unrelated files." }
+        if s.warnings > 0 { text += " Skipped \(s.warnings) invalid records or fields." }
         return text
     }
 

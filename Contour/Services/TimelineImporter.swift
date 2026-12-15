@@ -27,6 +27,7 @@ final class TimelineImporter {
         var skipped = 0
         /// JSON files that were not Timeline data (Takeout also holds settings files).
         var otherFiles = 0
+        var warnings = 0
         var first: Date?
         var last: Date?
     }
@@ -42,15 +43,16 @@ final class TimelineImporter {
     }
 
     func start(_ urls: [URL], model: AppModel) {
-        guard !isRunning else { return }
+        guard !isRunning, !model.isDemo, model.storageError == nil else { return }
+        let destination = model.container
         phase = .reading(0)
-        Task { await run(urls, model: model) }
+        Task { await run(urls, model: model, destination: destination) }
     }
 
-    private func run(_ urls: [URL], model: AppModel) async {
+    private func run(_ urls: [URL], model: AppModel, destination: ModelContainer) async {
         let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-        let files = Self.jsonFiles(in: urls)
+        let files = await Task.detached { Self.jsonFiles(in: urls) }.value
         guard !files.isEmpty else {
             phase = .failed("No JSON files there. Pick Timeline.json, location-history.json, Records.json or the Semantic Location History folder.")
             return
@@ -86,28 +88,69 @@ final class TimelineImporter {
         }.value
         log.info("import: \(files.count) files, \(drafts.count) items, \(data.warningCount) bad records")
 
-        var summary = Summary(otherFiles: otherFiles)
-        let added = await save(drafts, model: model, summary: &summary)
-        phase = .done(summary)
-        // Name the new visits in the background, newest first; known places were linked while saving.
-        let unnamed = added.filter { $0.isVisit && $0.place == nil }.sorted { $0.startDate > $1.startDate }
-        if !unnamed.isEmpty {
-            Task { await model.nameVisits(unnamed, limit: 300) }
+        var summary = Summary(otherFiles: otherFiles, warnings: data.warningCount)
+        var unnamed: [UUID] = []
+        phase = .saving(0)
+        do {
+            try destination.mainContext.save()
+            // Drafts are chronological. Each private context sees preceding committed batches.
+            for offset in stride(from: 0, to: drafts.count, by: 300) {
+                let end = min(offset + 300, drafts.count)
+                let batch = drafts[offset..<end]
+                let committed = try await Task.detached(priority: .utility) {
+                    try Self.commit(batch, into: destination)
+                }.value
+                summary.visits += committed.summary.visits
+                summary.trips += committed.summary.trips
+                summary.skipped += committed.summary.skipped
+                summary.warnings += committed.summary.warnings
+                summary.first = summary.first ?? committed.summary.first
+                summary.last = committed.summary.last ?? summary.last
+                unnamed.append(contentsOf: committed.unnamed)
+                model.fog.reveal(firstSeen: committed.cells)
+                phase = .saving(Double(end) / Double(drafts.count))
+            }
+            model.fog.save()
+            let ids = Array(unnamed.suffix(300))
+            let descriptor = FetchDescriptor<TimelineItem>(predicate: #Predicate { ids.contains($0.id) },
+                                                            sortBy: [SortDescriptor(\.startDate, order: .reverse)])
+            let visits = ids.isEmpty ? [] : try destination.mainContext.fetch(descriptor)
+            phase = .done(summary)
+            if !visits.isEmpty { Task { await model.nameVisits(visits, limit: 300) } }
+        } catch {
+            model.fog.save()
+            phase = .failed("Import stopped after saving \(summary.visits) visits and \(summary.trips) trips. \(error.localizedDescription)")
         }
     }
 
-    /// Inserts the drafts that don't overlap stored items, saving every few hundred so memory stays flat.
-    private func save(_ drafts: [ImportedDraft], model: AppModel, summary: inout Summary) async -> [TimelineItem] {
-        let context = model.context
-        let stored = (try? context.fetch(FetchDescriptor<TimelineItem>(sortBy: [SortDescriptor(\.startDate)]))) ?? []
-        let busy = stored.map { ($0.startDate, $0.endDate) }
-        var places = context.allPlaces()
-        var added: [TimelineItem] = []
-        phase = .saving(0)
-        for (n, imported) in drafts.enumerated() {
+    private struct Batch {
+        var summary = Summary()
+        var unnamed: [UUID] = []
+        var cells: [UInt64: Date] = [:]
+    }
+
+    /// A synchronous worker owns every model it touches. Only values leave after a successful save.
+    nonisolated private static func commit(_ batch: ArraySlice<ImportedDraft>, into store: ModelContainer) throws -> Batch {
+        var result = Batch()
+        guard let first = batch.first, let last = batch.last else { return result }
+        let context = ModelContext(store)
+        context.autosaveEnabled = false
+        let start = first.draft.start, end = last.draft.end
+        let descriptor = FetchDescriptor<TimelineItem>(predicate: #Predicate {
+            $0.endDate >= start && $0.startDate <= end
+        })
+        let busy = ImportCoverage(try context.fetch(descriptor).map { ($0.startDate, $0.endDate) })
+        var places = try context.fetch(FetchDescriptor<Place>(sortBy: [SortDescriptor(\.visitCount, order: .reverse)]))
+        var acceptedEnd = Date.distantPast
+        for imported in batch {
             let d = imported.draft
-            if Self.overlaps(d.start, d.end, busy) {
-                summary.skipped += 1
+            guard d.stats.distance.isFinite, (0...40_100_000).contains(d.stats.distance),
+                  (0...400).contains(d.stats.averageSpeed), (0...400).contains(d.stats.maxSpeed) else {
+                result.summary.warnings += 1
+                continue
+            }
+            guard d.start >= acceptedEnd, !busy.overlaps(d.start, d.end) else {
+                result.summary.skipped += 1
                 continue
             }
             let item = TimelineItem(kind: d.kind, mode: d.mode, start: d.start, end: d.end, center: d.center,
@@ -120,39 +163,32 @@ final class TimelineImporter {
             samples.forEach { context.insert($0) }
             item.samples = samples
             if item.isVisit {
-                placeVisit(item, imported, learner: model.learner, places: &places)
-                summary.visits += 1
+                if let match = PlaceClusterer.match(center: item.center, radius: item.radius, in: places.map(\.known)),
+                   let place = places.first(where: { $0.id == match.id }) {
+                    PlaceLearner.link(item, to: place)
+                } else if let name = imported.name ?? label(for: imported.semanticType) {
+                    let place = Place(name: PlaceNames.clean(name), center: item.center, radius: max(35, item.radius),
+                                      source: "google")
+                    context.insert(place)
+                    places.append(place)
+                    PlaceLearner.link(item, to: place)
+                } else {
+                    result.unnamed.append(item.id)
+                }
+                result.summary.visits += 1
             } else {
-                summary.trips += 1
+                result.summary.trips += 1
             }
-            model.fog.reveal(d.samples)
-            summary.first = min(summary.first ?? d.start, d.start)
-            summary.last = max(summary.last ?? d.end, d.end)
-            added.append(item)
-            if n % 300 == 299 {
-                try? context.save()
-                phase = .saving(Double(n + 1) / Double(drafts.count))
-                await Task.yield()
+            // Keep separate routes separate. Joining arrays would clear fog across gaps.
+            for (key, date) in FogGrid.firstSeen(along: d.samples) {
+                result.cells[key] = min(result.cells[key] ?? date, date)
             }
+            result.summary.first = result.summary.first ?? d.start
+            result.summary.last = d.end
+            acceptedEnd = ImportCoverage.upper(d.start, d.end)
         }
-        try? context.save()
-        model.fog.save()
-        return added
-    }
-
-    /// Joins the known place the visit falls in; otherwise names a new place from Google's own name, or Home and
-    /// Work from Google's labels. Other visits are named later by `AppModel.nameVisits`.
-    private func placeVisit(_ item: TimelineItem, _ imported: ImportedDraft, learner: PlaceLearner,
-                            places: inout [Place]) {
-        if let match = PlaceClusterer.match(center: item.center, radius: item.radius, in: places.map(\.known)),
-           let place = places.first(where: { $0.id == match.id }) {
-            learner.link(item, to: place)
-            return
-        }
-        guard let name = imported.name ?? Self.label(for: imported.semanticType) else { return }
-        let place = learner.createPlace(for: item, name: name, category: nil, source: "google",
-                                        locality: nil)
-        places.append(place)
+        try context.save()
+        return result
     }
 
     nonisolated static func label(for semanticType: String?) -> String? {
@@ -160,22 +196,6 @@ final class TimelineImporter {
         if type.contains("HOME") { return "Home" }
         if type.contains("WORK") { return "Work" }
         return nil
-    }
-
-    /// True when [start, end) meets any of the sorted, mostly non-overlapping intervals.
-    nonisolated static func overlaps(_ start: Date, _ end: Date, _ busy: [(Date, Date)]) -> Bool {
-        var lo = 0, hi = busy.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if busy[mid].0 < end { lo = mid + 1 } else { hi = mid }
-        }
-        // busy[0..<lo] start before `end`; any of the last few may still run past `start`.
-        var i = lo - 1
-        while i >= 0 && i >= lo - 8 {
-            if busy[i].1 > start { return true }
-            i -= 1
-        }
-        return false
     }
 
     /// Picked JSON files, and every JSON file inside picked folders.
