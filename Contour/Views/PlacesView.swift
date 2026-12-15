@@ -1,58 +1,54 @@
 import SwiftData
 import SwiftUI
 
-/// Places Contour has learned, busiest first. One row per real place: spellings that differ only by case, width
-/// or spaces and sit within 150 m of each other show as one row, with a Merge action. Tapping a row opens the
-/// place screen; renaming one renames every visit in its cluster.
+/// Places Contour has learned. One row per real place: spellings that differ only by case, width or spaces and sit
+/// within 150 m of each other show as one row, with a Merge action. Search and sort sit on top; tapping a row opens
+/// the place screen, and each row's menu renames it (renaming one renames every visit in its cluster) or shows it on
+/// the map. While this tab is open the map shows the places instead of the day.
 struct PlacesView: View {
+    private enum Sort: String, CaseIterable { case visits = "Most visited", recent = "Recent", name = "A–Z" }
+
     @Bindable var ui: TimelineUIState
     let isFull: Bool
     @Query(sort: \Place.visitCount, order: .reverse) private var places: [Place]
     @Environment(\.modelContext) private var context
+    @State private var groups: [PlaceGroup] = []
+    @State private var sort: Sort = .visits
+    @State private var search = ""
     @State private var renaming: PlaceGroup?
     @State private var newName = ""
     @State private var merging: PlaceGroup?
     @State private var tapped = 0
 
     var body: some View {
-        let groups = PlaceGroup.make(places)
+        let shown = sorted(filtered(groups))
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    InstrumentLabel(text: "\(groups.count) places")
-                    Spacer()
-                    InstrumentLabel(text: "\(groups.filter(\.isUserNamed).count) named by you")
-                }
-                .padding(.bottom, 8)
-                ForEach(groups) { group in
-                    PlaceRow(group: group) { merging = group }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            tapped += 1
-                            ui.showPlace(group.primary)
-                        }
-                        .contextMenu {
-                            Button {
-                                ui.showPlace(group.primary)
-                            } label: { Label("Open", systemImage: "info.circle") }
-                            Button {
-                                ui.fly(to: group.primary.center, span: max(500, group.primary.radius * 8))
-                            } label: { Label("Show on map", systemImage: "map") }
-                            Button {
-                                newName = group.name
-                                renaming = group
-                            } label: { Label("Rename", systemImage: "character.cursor.ibeam") }
-                            if group.places.count > 1 {
-                                Button {
-                                    merging = group
-                                } label: { Label("Merge \(group.places.count) spellings", systemImage: "arrow.triangle.merge") }
-                            }
-                        }
+                controls
+                Text(groups.count == 1 ? "1 place" : "\(groups.count) places")
+                    .font(Theme.sans(13, .medium)).foregroundStyle(Theme.secondary)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                ForEach(shown) { group in
+                    Button {
+                        tapped += 1
+                        ui.showPlace(group.primary)
+                    } label: {
+                        PlaceRow(group: group)
+                    }
+                    .buttonStyle(.plain)
+                    .overlay(alignment: .trailing) { menu(group) }
+                    .contextMenu { actions(group) }
                     Hairline()
                 }
                 if places.isEmpty {
                     Text("Places appear after your first visits. Rename one and Contour remembers it by location.")
-                        .font(Theme.sans(13))
+                        .font(Theme.sans(14))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.top, 20)
+                } else if shown.isEmpty {
+                    Text("No place matches “\(search)”.")
+                        .font(Theme.sans(14))
                         .foregroundStyle(Theme.secondary)
                         .padding(.top, 20)
                 }
@@ -63,6 +59,8 @@ struct PlacesView: View {
         .scrollDisabled(!isFull)
         .scrollIndicators(.hidden)
         .sensoryFeedback(.selection, trigger: tapped)
+        // Grouping folds names and measures distances: done when the places change, not on every render.
+        .task(id: signature) { groups = PlaceGroup.make(places) }
         .alert("Rename place", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Save") {
@@ -87,6 +85,84 @@ struct PlacesView: View {
             Button("Cancel", role: .cancel) { merging = nil }
         } message: { group in
             Text("\(group.spellings.joined(separator: ", ")) become \(group.name), with all \(group.visitCount) visits.")
+        }
+    }
+
+    /// Changes whenever a place is added, removed, renamed, moved or visited.
+    private var signature: Int {
+        var hasher = Hasher()
+        for p in places {
+            hasher.combine(p.id)
+            hasher.combine(p.name)
+            hasher.combine(p.visitCount)
+            hasher.combine(p.latitude)
+            hasher.combine(p.longitude)
+            hasher.combine(p.isUserNamed)
+        }
+        return hasher.finalize()
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                TextField("Search places", text: $search)
+                    .font(Theme.sans(15))
+                    .foregroundStyle(Theme.primary)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: Theme.minTap)
+            .surfaceCard(cornerRadius: 12)
+            PillSegment(selection: $sort, options: Sort.allCases) { $0.rawValue }
+        }
+    }
+
+    private func filtered(_ groups: [PlaceGroup]) -> [PlaceGroup] {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return groups }
+        return groups.filter { group in
+            group.spellings.contains { $0.localizedCaseInsensitiveContains(query) }
+                || group.locality?.localizedCaseInsensitiveContains(query) == true
+        }
+    }
+
+    private func sorted(_ groups: [PlaceGroup]) -> [PlaceGroup] {
+        switch sort {
+        case .visits: return groups
+        case .recent: return groups.sorted { ($0.lastVisit ?? .distantPast) > ($1.lastVisit ?? .distantPast) }
+        case .name: return groups.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    /// A visible way to rename: the row's "…" menu (the same actions as a long press).
+    private func menu(_ group: PlaceGroup) -> some View {
+        Menu { actions(group) } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: Theme.minTap, height: Theme.minTap)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("More for \(group.name)")
+    }
+
+    @ViewBuilder
+    private func actions(_ group: PlaceGroup) -> some View {
+        Button {
+            newName = group.name
+            renaming = group
+        } label: { Label("Rename", systemImage: "pencil") }
+        Button {
+            ui.fly(to: group.primary.center, span: max(500, group.primary.radius * 8))
+            if ui.detent == .full { withAnimation(Theme.spring) { ui.detent = .half } }
+        } label: { Label("Show on map", systemImage: "map") }
+        if group.places.count > 1 {
+            Button {
+                merging = group
+            } label: { Label("Merge \(group.places.count) spellings", systemImage: "arrow.triangle.merge") }
         }
     }
 }
@@ -186,51 +262,64 @@ extension Place {
     }
 }
 
+/// The SF Symbol for a place on the list and map: towers and landmarks are buildings, museums keep their columns.
+extension Place {
+    var listSymbol: String { category == "landmark" ? "building.2" : symbol }
+}
+
 struct PlaceRow: View {
     let group: PlaceGroup
-    let onMerge: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: group.primary.symbol)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: group.primary.listSymbol)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.secondary)
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(Theme.surface))
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(group.name).font(Theme.sans(15, .semibold)).lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(group.name).font(Theme.sans(16, .semibold)).foregroundStyle(Theme.primary).lineLimit(1)
                     if group.isUserNamed {
-                        Image(systemName: "checkmark.seal").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
+                        Image(systemName: "checkmark.seal").font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                            .accessibilityLabel("Named by you")
+                    }
+                    Spacer(minLength: 6)
+                    if group.places.count > 1 {
+                        Text("\(group.places.count) spellings").font(Theme.sans(12, .medium)).foregroundStyle(Theme.accent)
+                    } else if let locality = group.locality {
+                        Text(locality).font(Theme.sans(13)).foregroundStyle(Theme.secondary).lineLimit(1)
                     }
                 }
-                HStack(spacing: 8) {
-                    Text("\(group.visitCount)×")
-                        .contentTransition(.numericText())
-                    Text(Format.duration(group.totalDuration))
-                    if let last = group.lastVisit {
-                        Text("last \(last.formatted(.dateTime.month(.abbreviated).day()))")
-                    }
-                }
-                .font(Theme.num(11))
-                .monospacedDigit()
-                .foregroundStyle(Theme.secondary)
+                Text(details)
+                    .font(Theme.num(13))
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
-            if group.places.count > 1 {
-                Button(action: onMerge) {
-                    Text("Merge")
-                        .font(Theme.sans(11, .semibold))
-                        .foregroundStyle(Theme.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Theme.surface))
-                }
-                .buttonStyle(PressScale())
-            } else if let locality = group.locality {
-                Text(locality).font(Theme.sans(11, .medium)).foregroundStyle(Theme.tertiary)
-            }
+            // Room for the row's "…" menu, which sits over this edge.
+            Color.clear.frame(width: 30, height: 1)
         }
         .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens the place")
+    }
+
+    /// "12 visits · 10h 31m · Yesterday".
+    private var details: String {
+        var parts = [group.visitCount == 1 ? "1 visit" : "\(group.visitCount) visits", Format.duration(group.totalDuration)]
+        if let last = group.lastVisit { parts.append(Self.relative(last)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func relative(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "Today" }
+        if cal.isDateInYesterday(date) { return "Yesterday" }
+        if cal.isDate(date, equalTo: Date(), toGranularity: .year) {
+            return date.formatted(.dateTime.day().month(.abbreviated))
+        }
+        return date.formatted(.dateTime.day().month(.abbreviated).year())
     }
 }

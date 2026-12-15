@@ -48,6 +48,10 @@ targets:
       - path: ContourWidgets
       - path: Shared
       - path: Contour/Models/TransportMode.swift
+      # The Red Hat fonts and their loader, so the widgets match the app.
+      - path: Contour/Views/Components/AppFont.swift
+      - path: Contour/Resources/Fonts
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: ContourWidgets

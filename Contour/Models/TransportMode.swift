@@ -63,10 +63,13 @@ enum TransportMode: String, Codable, CaseIterable, Identifiable, Sendable {
         case .running: return 0xFDA4AF
         case .cycling: return 0x34D399
         case .driving: return 0xA78BFA
-        case .bus, .train, .subway: return 0xF59E0B
+        // Public transport shares a warm family, told apart by shade (and the subway by its dotted line).
+        case .train: return 0xF59E0B
+        case .subway: return 0xFDE68A
+        case .bus: return 0xFB7A3C
         case .airplane: return 0xCBD5E1
         case .skiing: return 0x38BDF8
-        case .lift: return 0x64748B
+        case .lift: return 0x94A3B8
         case .unknown: return 0x71717A
         }
     }

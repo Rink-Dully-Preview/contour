@@ -214,7 +214,7 @@ struct GoogleTimelineRecordReader {
                 return boundedDate(start.timeIntervalSince1970 + minutes * 60)
             }
             let time = date(entry["time"]) ?? timestamp(entry) ?? offset
-            return PathPoint(point: coordinate, time: time, accuracy: nonnegative(entry["accuracyMeters"]))
+            return PathPoint(point: coordinate, time: time, accuracy: accuracy(entry["accuracyMeters"]))
         }
     }
 
@@ -231,15 +231,19 @@ struct GoogleTimelineRecordReader {
         return record["wifiScan"] != nil
     }
 
+    private func accuracy(_ value: Any?) -> Double? {
+        nonnegative(value).flatMap { $0 <= 100_000 ? $0 : nil }
+    }
+
     private func fix(_ record: Object, point: GeoPoint?, guess: Guess?) -> GeoSample? {
         guard let point, let time = timestamp(record) else { return nil }
         let course = nonnegative(record["heading"] ?? record["bearingDegrees"])
         return GeoSample(
             timestamp: time, latitude: point.latitude, longitude: point.longitude,
-            altitude: number(record["altitude"] ?? record["altitudeMeters"]) ?? 0,
-            horizontalAccuracy: nonnegative(record["accuracy"] ?? record["accuracyMeters"]) ?? 50,
-            verticalAccuracy: nonnegative(record["verticalAccuracy"] ?? record["verticalAccuracyMeters"]) ?? 10,
-            speed: nonnegative(record["velocity"] ?? record["speedMetersPerSecond"]) ?? -1,
+            altitude: number(record["altitude"] ?? record["altitudeMeters"]).flatMap { (-12_000...25_000).contains($0) ? $0 : nil } ?? 0,
+            horizontalAccuracy: accuracy(record["accuracy"] ?? record["accuracyMeters"]) ?? 50,
+            verticalAccuracy: accuracy(record["verticalAccuracy"] ?? record["verticalAccuracyMeters"]) ?? 10,
+            speed: nonnegative(record["velocity"] ?? record["speedMetersPerSecond"]).flatMap { $0 <= 400 ? $0 : nil } ?? -1,
             course: course.flatMap { $0 < 360 ? $0 : nil } ?? -1,
             motion: guess.map { motion($0.type) } ?? .unknown, motionConfidence: guess?.probability ?? 0
         )

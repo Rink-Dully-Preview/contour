@@ -23,7 +23,9 @@ struct NowProvider: TimelineProvider {
     }
 }
 
-/// Lock Screen and Home Screen: the current place or activity, since when, and today's distance.
+/// Lock Screen and Home Screen: the current place or activity, since when, and today's distance. Red Hat Display
+/// for the place, Red Hat Text with tabular figures for numbers, sentence-case labels. Where you are is marked
+/// privacy sensitive, so the locked Lock Screen redacts it.
 struct NowWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: NowEntry
@@ -35,23 +37,28 @@ struct NowWidgetView: View {
     var body: some View {
         switch family {
         case .accessoryInline:
-            Label("\(s.headline) · \(km(s.todayDistance))", systemImage: symbol)
+            Label {
+                Text("\(s.headline) · \(km(s.todayDistance))").privacySensitive()
+            } icon: {
+                Image(systemName: symbol)
+            }
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()
-                VStack(spacing: 1) {
-                    Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                    Text(shortKm(s.todayDistance)).font(.system(size: 11, weight: .medium, design: .monospaced))
+                VStack(spacing: 0) {
+                    Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+                    Text(shortKm(s.todayDistance)).font(number(13, .semibold))
+                    Text(s.todayDistance < 1_000 ? "m" : "km").font(text(9, .medium))
                 }
             }
         case .accessoryRectangular:
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Image(systemName: symbol)
-                    Text(s.headline).font(.headline).lineLimit(1)
+                    Text(s.headline).font(display(15, .semibold)).lineLimit(1).privacySensitive()
                 }
-                Text("since \(clock(s.since)) · \(km(s.todayDistance))")
-                    .font(.system(size: 12, weight: .regular, design: .monospaced))
+                Text("Since \(clock(s.since)) · \(km(s.todayDistance))")
+                    .font(number(13))
                     .lineLimit(1)
             }
         case .systemMedium:
@@ -59,9 +66,9 @@ struct NowWidgetView: View {
                 main
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 10) {
-                    figure("TODAY", km(s.todayDistance))
-                    figure("VISITS", "\(s.todayVisits)")
-                    figure("UPDATED", clock(s.updated))
+                    figure("Today", km(s.todayDistance))
+                    figure(s.todayVisits == 1 ? "Visit" : "Visits", "\(s.todayVisits)")
+                    figure("Updated", clock(s.updated))
                 }
             }
         default:
@@ -70,46 +77,64 @@ struct NowWidgetView: View {
     }
 
     private var main: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Circle().fill(s.isTracking ? Color.white : Color.white.opacity(0.35)).frame(width: 5, height: 5)
-                Text(s.isTracking ? "CONTOUR" : "PAUSED")
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.45))
+                Circle().fill(s.isTracking ? Color.white : Color.white.opacity(0.4)).frame(width: 5, height: 5)
+                Text(s.isTracking ? "Recording" : "Paused")
+                    .font(text(12, .medium))
+                    .foregroundStyle(.white.opacity(0.62))
             }
             Spacer(minLength: 0)
             Image(systemName: symbol)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(accent)
             Text(s.headline)
-                .font(.system(size: 16, weight: .semibold))
+                .font(display(17, .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(2)
-            Text("since \(clock(s.since))")
-                .font(.system(size: 11, weight: .regular, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.55))
+                .privacySensitive()
+            Text("Since \(clock(s.since))")
+                .font(number(13))
+                .foregroundStyle(.white.opacity(0.62))
         }
     }
 
     private func figure(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(label).font(.system(size: 9, weight: .medium, design: .monospaced)).foregroundStyle(.white.opacity(0.4))
-            Text(value).font(.system(size: 14, weight: .medium, design: .monospaced)).foregroundStyle(.white)
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(label).font(text(12, .medium)).foregroundStyle(.white.opacity(0.62))
+            Text(value).font(number(16, .semibold)).foregroundStyle(.white)
         }
     }
 
-    private func clock(_ date: Date) -> String {
+    private func display(_ size: CGFloat, _ weight: Font.Weight) -> Font {
+        AppFont.fixed(.display, size: size, weight: weight, tabular: false)
+    }
+
+    private func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        AppFont.fixed(.text, size: size, weight: weight, tabular: false)
+    }
+
+    private func number(_ size: CGFloat, _ weight: Font.Weight = .medium) -> Font {
+        AppFont.fixed(.text, size: size, weight: weight, tabular: true)
+    }
+
+    private static let clockFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm"
-        return f.string(from: date)
-    }
+        return f
+    }()
+
+    private func clock(_ date: Date) -> String { Self.clockFormatter.string(from: date) }
 
     private func km(_ meters: Double) -> String {
         meters < 1_000 ? "\(Int(meters.rounded())) m" : String(format: "%.1f km", meters / 1_000)
     }
 
-    private func shortKm(_ meters: Double) -> String { String(format: "%.1f", meters / 1_000) }
+    /// The circular widget's number; its unit sits on the line below.
+    private func shortKm(_ meters: Double) -> String {
+        meters < 1_000 ? "\(Int(meters.rounded()))" : String(format: "%.1f", meters / 1_000)
+    }
 }
 
 struct NowWidget: Widget {
@@ -126,6 +151,10 @@ struct NowWidget: Widget {
 
 @main
 struct ContourWidgets: WidgetBundle {
+    init() {
+        AppFont.register()
+    }
+
     var body: some Widget {
         NowWidget()
     }

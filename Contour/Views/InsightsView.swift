@@ -44,7 +44,9 @@ struct InsightsView: View {
                 InsightPlaces(summary: report.summary)
                 InsightCalendar(report: report)
                 InsightProfile(summary: report.summary)
-                InsightFog(report: report)
+                InsightFog(report: report, annual: annual) {
+                    withAnimation(Theme.spring) { ui.tab = .explore }
+                }
                 if report.summary.skiDays > 0 {
                     InsightCard("Snow") {
                         StatGrid(entries: [
@@ -58,7 +60,6 @@ struct InsightsView: View {
             .padding(.horizontal, 18)
             .padding(.bottom, 40)
         }
-        .background(Theme.sheet)
         .scrollDisabled(!isFull)
         .scrollIndicators(.hidden)
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave, object: context)) { _ in
@@ -76,11 +77,11 @@ struct InsightsView: View {
             PillSegment(selection: $period, options: Period.allCases) { $0.rawValue.capitalized }
             Spacer()
             Button { move(-1, calendar: calendar) } label: {
-                Image(systemName: "chevron.left").frame(width: 36, height: 36)
+                Image(systemName: "chevron.left").frame(width: Theme.minTap, height: Theme.minTap)
             }
             .accessibilityLabel("Previous period")
             Button { move(1, calendar: calendar) } label: {
-                Image(systemName: "chevron.right").frame(width: 36, height: 36)
+                Image(systemName: "chevron.right").frame(width: Theme.minTap, height: Theme.minTap)
             }
             .accessibilityLabel("Next period")
             .disabled(interval.end > Date())
@@ -93,19 +94,20 @@ struct InsightsView: View {
     private func hero(_ interval: DateInterval) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(interval.start.formatted(annual ? .dateTime.year() : .dateTime.month(.wide).year()))
-                .font(Theme.num(21, .semibold))
+                .font(Theme.display(21, .semibold, tabular: true))
                 .lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Ticker(value: report.summary.totalDistance / 1_000, format: { String(format: "%.1f", $0) },
                        font: Theme.num(46, .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
-                Text("km moved").font(Theme.sans(13)).foregroundStyle(Theme.secondary)
+                Text("km moved").font(Theme.sans(15)).foregroundStyle(Theme.secondary)
             }
             Ticker(value: Double(report.summary.activeDays), format: { "\(Fmt.integer($0)) active days" },
-                   font: Theme.num(12), color: Theme.secondary)
+                   font: Theme.num(13), color: Theme.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
         .foregroundStyle(Theme.primary)
         .padding(.vertical, 4)
     }

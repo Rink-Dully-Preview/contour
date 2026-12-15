@@ -23,6 +23,7 @@ final class FogStore {
     private(set) var regions: [UInt64: ExploreRegion] = [:]
     private let directory: URL?
     @ObservationIgnored private var dirty = false
+    @ObservationIgnored private var savePending = false
     @ObservationIgnored private var resolving = false
 
     init(persistent: Bool) {
@@ -37,11 +38,15 @@ final class FogStore {
     var exploredArea: Double { FogGrid.exploredArea(cells) }
 
     func reveal(_ samples: [GeoSample]) {
+        reveal(firstSeen: FogGrid.firstSeen(along: samples))
+    }
+
+    func reveal(firstSeen incoming: [UInt64: Date]) {
         // Worked on copies and assigned once: each change to an observed property notifies the views (and can
         // copy the whole set), and a day of fixes clears thousands of cells.
         var newCells = cells, newDates = firstSeen
         var changed = false
-        for (key, date) in FogGrid.firstSeen(along: samples) {
+        for (key, date) in incoming {
             if newCells.insert(key).inserted {
                 newDates[key] = date
                 changed = true
@@ -55,6 +60,14 @@ final class FogStore {
         firstSeen = newDates
         version += 1
         dirty = true
+        if !savePending && directory != nil {
+            savePending = true
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(120))
+                self?.savePending = false
+                self?.save()
+            }
+        }
     }
 
     func reset() {

@@ -32,7 +32,7 @@ struct ProfileChartView: View {
 
     private func value(_ p: Point) -> Double { ui.profileMetric == .elevation ? p.elevation : p.speed }
 
-    private var domain: ClosedRange<Double> {
+    private func domain(_ points: [Point]) -> ClosedRange<Double> {
         let values = points.map(value)
         let lo = values.min() ?? 0, hi = values.max() ?? 1
         let pad = max(2, (hi - lo) * 0.15)
@@ -46,7 +46,12 @@ struct ProfileChartView: View {
         return i / max(1, geometry.points.count / 50)
     }
 
+    /// What a profile means for this mode: speed for vehicles, elevation on foot, by bike and on skis.
+    private var defaultMetric: ProfileMetric { mode.isMotorised || mode == .lift ? .speed : .elevation }
+
     var body: some View {
+        // Built once per pass and shared by the domain and the chart (it was built twice per scrub frame).
+        let pts = points
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 InstrumentLabel(text: "Profile")
@@ -54,33 +59,56 @@ struct ProfileChartView: View {
                 PillSegment(selection: $ui.profileMetric, options: ProfileMetric.allCases) { $0.title }
             }
             readout
-            chart
+            chart(pts, domain: domain(pts))
+        }
+        .onChange(of: geometry.id, initial: true) { _, _ in
+            if ui.profileMetric != defaultMetric { ui.profileMetric = defaultMetric }
         }
     }
 
+    /// At rest the trip's own figures (highest point, average speed, distance, duration); while scrubbing the
+    /// values at the marker. Plain text, so the digits keep up with the finger.
     private var readout: some View {
-        let i = ui.scrubIndex ?? (geometry.points.count - 1)
-        let safe = min(max(0, i), max(0, geometry.points.count - 1))
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            reading("Elev", Ticker(value: geometry.displayAltitudes[safe], format: Fmt.meters,
-                                   font: Theme.num(15, .medium)))
-            reading("Speed", Ticker(value: geometry.displaySpeeds[safe], format: Fmt.kmh, font: Theme.num(15, .medium)))
-            reading("Dist", Ticker(value: geometry.cumulative[safe], format: Fmt.km, font: Theme.num(15, .medium)))
-            reading("Time", Text(Theme.clockSeconds(geometry.times[safe])).font(Theme.num(15, .medium)).monospacedDigit())
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if let i = ui.scrubIndex, geometry.points.indices.contains(i) {
+                reading("Elevation", Fmt.meters(geometry.displayAltitudes[i]))
+                reading("Speed", Fmt.kmh(geometry.displaySpeeds[i]))
+                reading("Distance", Fmt.km(geometry.cumulative[i]))
+                reading("At", Theme.clock(geometry.times[i]))
+            } else {
+                reading("Highest", Fmt.meters(geometry.displayAltitudes.max() ?? 0))
+                reading("Average", Fmt.kmh(averageSpeed))
+                reading("Distance", Fmt.km(geometry.length))
+                reading("Duration", Format.duration(duration))
+            }
         }
-        .opacity(ui.scrubIndex == nil ? 0.55 : 1)
     }
 
-    private func reading<V: View>(_ label: String, _ value: V) -> some View {
+    private var duration: TimeInterval {
+        guard let first = geometry.times.first, let last = geometry.times.last else { return 0 }
+        return last.timeIntervalSince(first)
+    }
+
+    private var averageSpeed: Double { duration > 0 ? geometry.length / duration : 0 }
+
+    private func reading(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             InstrumentLabel(text: label)
-            value
+            Text(value).font(Theme.num(15, .medium)).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
-    private var chart: some View {
-        let pts = points
+    private var unit: String { ui.profileMetric == .elevation ? "m" : "km/h" }
+
+    private func summary(_ points: [Point]) -> String {
+        let values = points.map(value)
+        guard let lo = values.min(), let hi = values.max() else { return "No data" }
+        return "\(ui.profileMetric.title) from \(Int(lo.rounded())) to \(Int(hi.rounded())) \(unit) over \(Fmt.km(geometry.length))"
+    }
+
+    private func chart(_ pts: [Point], domain: ClosedRange<Double>) -> some View {
         let base = domain.lowerBound
         return Chart {
             ForEach(pts) { p in
@@ -107,16 +135,14 @@ struct ProfileChartView: View {
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { _ in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                AxisValueLabel().font(Theme.num(9)).foregroundStyle(Theme.tertiary)
+                AxisValueLabel().font(Theme.num(11)).foregroundStyle(Theme.secondary)
             }
         }
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
-                AxisValueLabel().font(Theme.num(9)).foregroundStyle(Theme.tertiary)
-            }
-        }
+        .chartYAxis { yAxis }
         .frame(height: 132)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(ui.profileMetric.title) profile")
+        .accessibilityValue(summary(pts))
         .chartOverlay { proxy in
             GeometryReader { geo in
                 Rectangle()
@@ -135,5 +161,17 @@ struct ProfileChartView: View {
             }
         }
         .sensoryFeedback(.selection, trigger: hapticTick)
+    }
+
+    /// Values with their unit ("40 m", "30 km/h"), so the axis needs no decoding.
+    private var yAxis: some AxisContent {
+        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { (tick: AxisValue) in
+            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.hairline)
+            AxisValueLabel {
+                if let v = tick.as(Double.self) {
+                    Text("\(Int(v.rounded())) \(unit)").font(Theme.num(11)).foregroundStyle(Theme.secondary)
+                }
+            }
+        }
     }
 }
