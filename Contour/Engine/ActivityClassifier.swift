@@ -73,23 +73,24 @@ struct SegmentFeatures: Equatable, Sendable {
 
 }
 
-/// Things outside the samples that help: nearby rail stations, a mountain day, the person's own corrections and
-/// the bundled rail network.
+/// Things outside the samples that help: nearby rail stations, the person's own corrections and the bundled rail
+/// network.
 struct ClassifierContext {
     /// Metres from a point to the nearest rail or subway station, nil when unknown.
     var stationDistance: ((GeoPoint) -> Double?)?
-    var isMountainDay = false
     /// Learned routes (`RouteMemory.prior`): extra support per mode for a frame at a point moving at a speed.
     var routePrior: ((GeoPoint, Double) -> [TransportMode: Double])?
     /// Learned routes for a silence between two points covered at a speed (`RouteMemory.prior(silentFrom:)`).
     var silentRoutePrior: ((GeoPoint, GeoPoint, Double) -> [TransportMode: Double])?
     /// Bundled rail and subway lines with their stations, for corridor evidence and line names.
     var transit: TransitNetwork?
+    /// Set by the live recorder (and its replay) so each pass reuses what the last one decoded. It must be new
+    /// whenever anything else in the context changes (`ModeDecoder.Cache`).
+    var decoderCache: ModeDecoder.Cache?
 
-    init(stationDistance: ((GeoPoint) -> Double?)? = nil, isMountainDay: Bool = false,
+    init(stationDistance: ((GeoPoint) -> Double?)? = nil,
          routePrior: ((GeoPoint, Double) -> [TransportMode: Double])? = nil, transit: TransitNetwork? = nil) {
         self.stationDistance = stationDistance
-        self.isMountainDay = isMountainDay
         self.routePrior = routePrior
         self.transit = transit
     }
@@ -135,11 +136,11 @@ enum ActivityClassifier {
         // The standalone classifier keeps grade-based support for downhill skiing and uphill lifts.
         if f.duration >= 20 {
             if f.grade < -0.10 && f.altitudeRate < -0.4 && f.p85Speed > 3 {
-                scores[.skiing] = 1.0 + (context.isMountainDay ? 0.6 : 0) + min(0.4, -f.grade)
+                scores[.skiing] = 1.0 + min(0.4, -f.grade)
             }
             if f.grade > 0.12 && f.altitudeRate > 0.3 && f.straightness > 0.9 && f.speedVariation < 0.45
                 && f.medianSpeed > 0.8 && f.medianSpeed < 8 {
-                scores[.lift] = 1.0 + (context.isMountainDay ? 0.6 : 0)
+                scores[.lift] = 1.0
             }
         }
         return scores
@@ -179,9 +180,12 @@ enum ActivityClassifier {
         return max(Stats.mean(stops), 0.65 * Stats.mean(ends))
     }
 
+    /// The shortest silence that can be a ride of its own (see `SegmenterConfig.gapLegMinimumDistance`).
+    static let silentRideDistance = 500.0
+
     static func silentMode(distance: Double, duration: TimeInterval, start: GeoPoint?, end: GeoPoint?,
                            context: ClassifierContext) -> TransportMode? {
-        guard duration >= 45, distance >= 500 else { return nil }
+        guard duration >= 45, distance >= silentRideDistance else { return nil }
         let speed = distance / duration
         if distance >= 45_000 && speed >= 55 { return .airplane }
         guard speed >= 3, speed <= 30, let start, let end else { return nil }

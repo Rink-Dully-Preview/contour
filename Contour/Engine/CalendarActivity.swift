@@ -15,12 +15,18 @@ enum CalendarActivity {
 
     /// Activity per day (keyed by the day's start in `calendar`). An item counts on every day it overlaps
     /// (end > day start and start < day end, like the day's own query); a zero-length item counts on its start day.
-    static func days(for items: [Entry], calendar: Calendar) -> [Date: DayActivity] {
+    ///
+    /// `within` (the month on screen) limits the days worked out (EF-16): an item that began long before it
+    /// still counts on the days shown, its distance shared out over its whole length. Without it the days run
+    /// from each item's start, at most 400 of them.
+    static func days(for items: [Entry], calendar: Calendar, within range: DateInterval? = nil) -> [Date: DayActivity] {
         var out: [Date: DayActivity] = [:]
         for item in items {
             let end = max(item.start, item.end)
             let length = end.timeIntervalSince(item.start)
-            var day = calendar.startOfDay(for: item.start)
+            if let range, end < range.start || item.start >= range.end { continue }
+            let first = range.map { max(item.start, $0.start) } ?? item.start
+            var day = calendar.startOfDay(for: first)
             // A runaway item (bad clock) must not walk the loop for years.
             for _ in 0..<400 {
                 guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
@@ -32,7 +38,7 @@ enum CalendarActivity {
                     a.distance += length > 0 ? item.distance * overlap / length : item.distance
                     out[day] = a
                 }
-                if next >= end { break }
+                if next >= end || range.map({ next >= $0.end }) == true { break }
                 day = next
             }
         }

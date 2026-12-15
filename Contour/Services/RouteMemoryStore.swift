@@ -5,7 +5,11 @@ import SwiftData
 @MainActor
 final class RouteMemoryStore {
     private let context: ModelContext
-    private var snapshot: RouteMemory?
+    private var snapshot: RouteMemory? {
+        didSet { if snapshot == nil { revision += 1 } }
+    }
+    /// Goes up whenever the remembered routes change, so a classifier context built from them knows to renew.
+    private(set) var revision = 0
 
     init(context: ModelContext) {
         self.context = context
@@ -26,7 +30,7 @@ final class RouteMemoryStore {
     /// Remembers the mode the person picked for a trip (the same leg with another mode counts one hit less).
     /// Returns the remembered routes as they were before, so the change can be undone.
     @discardableResult
-    func learn(from item: TimelineItem, mode: TransportMode, label: String? = nil) -> [RouteMemoryEntry]? {
+    func learn(from item: TimelineItem, mode: TransportMode) -> [RouteMemoryEntry]? {
         var path = item.sortedSamples.map(\.point)
         if let lead = item.leadIn { path.insert(lead, at: 0) }
         if let out = item.leadOut { path.append(out) }
@@ -36,7 +40,7 @@ final class RouteMemoryStore {
         let ends = [previous, next].map { $0?.isVisit == true ? $0?.place?.name : nil }
         let named = ends.compactMap { $0 }.count == 2 ? "\(ends[0]!) → \(ends[1]!)" : nil
         guard let result = RouteMemory.learn(before, path: path, mode: mode, duration: item.duration, now: Date(),
-                                             label: label ?? named) else { return nil }
+                                             label: named) else { return nil }
         sync(to: result.entries)
         return before
     }

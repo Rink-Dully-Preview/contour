@@ -21,13 +21,13 @@ enum PowerState: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// Location-manager settings for a power state, without CoreLocation types so it stays testable.
+/// Location-manager settings for a power state, without CoreLocation types so it stays testable. Standard
+/// updates run in every state (sleep only makes them coarse), so there is no switch for them.
 struct PowerConfig: Equatable, Sendable {
-    enum Accuracy: String, Sendable { case navigation, best, tenMeters, hundredMeters, kilometer, threeKilometers }
+    enum Accuracy: String, Sendable { case navigation, best, tenMeters, hundredMeters, threeKilometers }
 
     var accuracy: Accuracy
     var distanceFilter: Double
-    var standardUpdates: Bool
     /// Radius of the region that wakes the engine when left; nil when not sleeping.
     var wakeRegionRadius: Double?
 }
@@ -66,18 +66,17 @@ struct PowerPolicy: Sendable {
         case .sleeping:
             // Coarse updates stay on: they cost little, keep the app running in the background (so motion and
             // wake events are handled at once), and need no GPS.
-            return PowerConfig(accuracy: .threeKilometers, distanceFilter: 1_000, standardUpdates: true,
-                               wakeRegionRadius: 120)
+            return PowerConfig(accuracy: .threeKilometers, distanceFilter: 1_000, wakeRegionRadius: 120)
         case .idle:
-            return PowerConfig(accuracy: .hundredMeters, distanceFilter: 40, standardUpdates: true, wakeRegionRadius: nil)
+            return PowerConfig(accuracy: .hundredMeters, distanceFilter: 40, wakeRegionRadius: nil)
         case .active:
             return lowPower
-                ? PowerConfig(accuracy: .tenMeters, distanceFilter: 20, standardUpdates: true, wakeRegionRadius: nil)
-                : PowerConfig(accuracy: .best, distanceFilter: 8, standardUpdates: true, wakeRegionRadius: nil)
+                ? PowerConfig(accuracy: .tenMeters, distanceFilter: 20, wakeRegionRadius: nil)
+                : PowerConfig(accuracy: .best, distanceFilter: 8, wakeRegionRadius: nil)
         case .precision:
             return lowPower
-                ? PowerConfig(accuracy: .best, distanceFilter: 10, standardUpdates: true, wakeRegionRadius: nil)
-                : PowerConfig(accuracy: .navigation, distanceFilter: 5, standardUpdates: true, wakeRegionRadius: nil)
+                ? PowerConfig(accuracy: .best, distanceFilter: 10, wakeRegionRadius: nil)
+                : PowerConfig(accuracy: .navigation, distanceFilter: 5, wakeRegionRadius: nil)
         }
     }
 

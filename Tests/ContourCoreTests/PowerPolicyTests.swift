@@ -34,12 +34,14 @@ final class PowerPolicyTests: XCTestCase {
     }
 
     func testSleepKeepsCoarseUpdatesRunning() {
-        // Standard updates never stop, so the app is not suspended and can wake itself without iOS's help.
-        let sleeping = PowerPolicy.config(for: .sleeping, lowPower: false)
-        XCTAssertTrue(sleeping.standardUpdates)
-        XCTAssertEqual(sleeping.accuracy, .threeKilometers)
-        XCTAssertEqual(sleeping.wakeRegionRadius, 120)
-        XCTAssertTrue(PowerState.allCases.allSatisfy { PowerPolicy.config(for: $0, lowPower: true).standardUpdates })
+        // Standard updates never stop (the engine starts them in every state), so the app is not suspended and
+        // can wake itself without iOS's help: sleep only makes them coarse.
+        for lowPower in [false, true] {
+            let sleeping = PowerPolicy.config(for: .sleeping, lowPower: lowPower)
+            XCTAssertEqual(sleeping.accuracy, .threeKilometers)
+            XCTAssertEqual(sleeping.distanceFilter, 1_000)
+            XCTAssertEqual(sleeping.wakeRegionRadius, 120)
+        }
     }
 
     func testVagueIndoorFixesDoNotWakeIt() {

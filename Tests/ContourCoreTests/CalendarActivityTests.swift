@@ -141,4 +141,21 @@ final class CalendarActivityTests: XCTestCase {
         XCTAssertGreaterThan(busy, quiet)
         XCTAssertEqual(huge, 1, accuracy: 1e-9)
     }
+
+    /// EF-16: a record that began more than 400 days before the month shown still counts in it, with its
+    /// distance shared out over its whole length.
+    func testLongRecordCountsInTheMonthShown() {
+        let cal = TestSupport.tokyo
+        let start = cal.date(from: DateComponents(year: 2025, month: 1, day: 1))!
+        let end = cal.date(byAdding: .day, value: 500, to: start)!
+        let month = CalendarActivity.monthInterval(containing: cal.date(byAdding: .day, value: 450, to: start)!,
+                                                   calendar: cal)
+        let days = CalendarActivity.days(for: [(start, end, 50_000, false)], calendar: cal, within: month)
+        let inMonth = CalendarActivity.days(for: [(start, end, 50_000, false)], calendar: cal)
+        XCTAssertNil(inMonth[month.start], "without the range the old 400-day cap applies")
+        XCTAssertEqual(days.count, cal.range(of: .day, in: .month, for: month.start)?.count)
+        XCTAssertEqual(days[month.start]?.items, 1)
+        XCTAssertEqual(days[month.start]?.distance ?? 0, 100, accuracy: 0.5)
+        XCTAssertTrue(days.keys.allSatisfy { month.contains($0) })
+    }
 }
