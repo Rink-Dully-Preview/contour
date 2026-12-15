@@ -6,6 +6,9 @@ struct ExploreRegion: Codable, Equatable, Sendable {
 }
 
 struct ExploreDistrict: Identifiable, Sendable {
+    /// The canonical district (`DistrictKey`): "Shibuya City" and "渋谷区" are one, Chiba's and Tokyo's Chuo two.
+    let key: String
+    /// How it is shown: the spelling most of its tiles were named with.
     let name: String
     let exploredArea: Double
     let totalArea: Double?
@@ -13,7 +16,7 @@ struct ExploreDistrict: Identifiable, Sendable {
     let representativeCell: UInt64
     var records: ExploreRecords
 
-    var id: String { name }
+    var id: String { key }
     var fraction: Double? { totalArea.map { min(1, exploredArea / $0) } }
 }
 
@@ -124,7 +127,9 @@ struct ExploreReport: Sendable {
 
 struct ExploreTimeline: Sendable {
     var heatmap = HeatmapIndex()
+    /// By district key (`DistrictKey`). Without regions the keys are worked out from the names alone.
     var districtRecords: [String: ExploreRecords] = [:]
+    var keyedWithRegions = false
     var activeDates = Set<Date>()
     var walkingDistance = 0.0
 }
@@ -153,9 +158,16 @@ enum ExploreStats {
         return facts[(index % facts.count + facts.count) % facts.count]
     }
 
-    static func timeline<S: Sequence>(_ tracks: S, localities: [UInt64: String], calendar: Calendar) -> ExploreTimeline
+    /// `regions` (the tiles' prefecture and country, `FogStore.regions`) keeps districts of the same name in
+    /// different prefectures apart; without them a ward name is taken to be Tokyo's, as before.
+    static func timeline<S: Sequence>(_ tracks: S, localities: [UInt64: String],
+                                      regions: [UInt64: ExploreRegion]? = nil,
+                                      calendar: Calendar) -> ExploreTimeline
     where S.Element == ExploreTrack {
         var timeline = ExploreTimeline()
+        timeline.keyedWithRegions = regions != nil
+        var keys: [UInt64: String] = [:]
+        for (tile, name) in localities { keys[tile] = DistrictKey.make(name: name, region: regions?[tile]) }
         for track in tracks {
             if Task.isCancelled { break }
             if !track.isVisit {
@@ -181,7 +193,7 @@ enum ExploreStats {
             }
             var districts: [String: Date] = [:]
             for (key, date) in cells {
-                if let district = localities[FogGrid.parent(of: key, at: localityZoom)] {
+                if let district = keys[FogGrid.parent(of: key, at: localityZoom)] {
                     districts[district] = max(districts[district] ?? date, date)
                 }
             }
@@ -204,8 +216,19 @@ enum ExploreStats {
         var report = ExploreReport()
         report.cellCount = cells.count
         report.undatedCells = cells.count - firstSeen.count
-        var areaByName: [String: Double] = [:]
+        var areaByKey: [String: Double] = [:]
         var representatives: [String: UInt64] = [:]
+        // Every tile's district, and how often each spelling names it.
+        var districtOf: [UInt64: String] = [:]
+        var recordKeyOf: [UInt64: String] = [:]
+        var spellings: [String: [String: Int]] = [:]
+        for (tile, name) in localities {
+            let key = DistrictKey.make(name: name, region: regions[tile])
+            districtOf[tile] = key
+            recordKeyOf[tile] = timeline.keyedWithRegions ? key : DistrictKey.make(name: name, region: nil)
+            spellings[key, default: [:]][name, default: 0] += 1
+        }
+        var recordKeys: [String: String] = [:]
         var furthest: (distance: Double, key: UInt64)?
         var visitedParents = Set<UInt64>()
         var tokyoAreaCleared = 0.0
@@ -215,14 +238,15 @@ enum ExploreStats {
             report.area += area
             let parent = FogGrid.parent(of: key, at: localityZoom)
             visitedParents.insert(parent)
-            if let name = localities[parent] {
-                areaByName[name, default: 0] += area
-                if tokyoWards.contains(RegionAreaCatalog.normalize(name)) { tokyoAreaCleared += area }
-                let current = representatives[name]
+            if let district = districtOf[parent] {
+                areaByKey[district, default: 0] += area
+                recordKeys[district] = recordKeyOf[parent]
+                if DistrictKey.tokyoWard(district) != nil { tokyoAreaCleared += area }
+                let current = representatives[district]
                 let count = timeline.heatmap.levels[19]?[key]?.itemCount ?? 0
                 let currentCount = current.flatMap { timeline.heatmap.levels[19]?[$0]?.itemCount } ?? 0
                 if count > currentCount || (count == currentCount && key < (current ?? .max)) {
-                    representatives[name] = key
+                    representatives[district] = key
                 }
             }
             if let home {
@@ -234,12 +258,13 @@ enum ExploreStats {
             }
         }
 
-        report.districts = areaByName.compactMap { name, area in
-            guard let cell = representatives[name] else { return nil }
-            let known = RegionAreaCatalog.area(for: name)
-            return ExploreDistrict(name: name, exploredArea: area, totalArea: known ?? estimates[name],
+        report.districts = areaByKey.compactMap { key, area in
+            guard let cell = representatives[key] else { return nil }
+            let name = displayName(spellings[key] ?? [:]) ?? key
+            let known = DistrictKey.catalogArea(key)
+            return ExploreDistrict(key: key, name: name, exploredArea: area, totalArea: known ?? estimates[key],
                                    isApproximate: known == nil, representativeCell: cell,
-                                   records: timeline.districtRecords[name] ?? ExploreRecords())
+                                   records: timeline.districtRecords[recordKeys[key] ?? key] ?? ExploreRecords())
         }
         .sorted {
             let lhs = $0.fraction ?? 0
@@ -257,20 +282,16 @@ enum ExploreStats {
         let knownRegions = visitedParents.compactMap { parent -> ExploreRegion? in
             if let region = regions[parent] { return region }
             guard let name = localities[parent] else { return nil }
-            let locality = RegionAreaCatalog.normalize(name)
-            if tokyoWards.contains(locality) { return ExploreRegion(administrativeArea: "Tokyo", countryCode: "JP") }
-            if locality == "hakuba" { return ExploreRegion(administrativeArea: "Nagano", countryCode: "JP") }
-            return nil
+            return DistrictKey.legacyRegion(RegionAreaCatalog.normalize(name))
         }
         let countries = Set(knownRegions.compactMap(\.countryCode))
         let administrativeAreas = Set(knownRegions.compactMap { region in
-            region.administrativeArea.map { (region.countryCode ?? "") + "|" + normalizedRegion($0) }
+            region.administrativeArea.map { (region.countryCode ?? "") + "|" + DistrictKey.prefecture($0) }
         })
         let longest = InsightAggregates.streaks(timeline.activeDates, asOf: now, calendar: calendar).longest
         var knownWardAreas: [String: Double] = [:]
         for district in report.districts {
-            let ward = RegionAreaCatalog.normalize(district.name)
-            if tokyoWards.contains(ward) { knownWardAreas[ward, default: 0] += district.exploredArea }
+            if let ward = DistrictKey.tokyoWard(district.key) { knownWardAreas[ward, default: 0] += district.exploredArea }
         }
         let wardFractions = knownWardAreas.compactMap { name, area in RegionAreaCatalog.area(for: name).map { area / $0 } }
         report.badges = badges(cellCount: cells.count, area: report.area, wardFractions: wardFractions,
@@ -283,6 +304,16 @@ enum ExploreStats {
         if longest > 0 { facts.append(.longestStreak(longest)) }
         report.fact = fact(facts, on: now, calendar: calendar)
         return report
+    }
+
+    /// The spelling most tiles use; equal counts go to the alphabetically first.
+    private static func displayName(_ counts: [String: Int]) -> String? {
+        var best: (name: String, count: Int)?
+        for (name, count) in counts {
+            if let b = best, count < b.count || (count == b.count && name >= b.name) { continue }
+            best = (name, count)
+        }
+        return best?.name
     }
 
     private static func discoveries(_ firstSeen: [UInt64: Date], now: Date, calendar: Calendar)
@@ -306,14 +337,76 @@ enum ExploreStats {
                     return $0.0 < $1.0
                 }.prefix(6).map(\.0))
     }
+}
 
-    private static func normalizedRegion(_ name: String) -> String {
-        switch name {
-        case "東京都": return "tokyo"
-        case "長野県": return "nagano"
-        default:
-            return name.lowercased().replacingOccurrences(of: " prefecture", with: "")
-                .replacingOccurrences(of: " metropolis", with: "")
-        }
+/// One district, whatever language or spelling the geocoder used, scoped by country and prefecture (EF-6):
+/// "JP|tokyo|shibuya". A tile geocoded before regions were kept has no region: a Tokyo ward name is taken to be
+/// Tokyo's (and Hakuba Nagano's), as the app always did, until the tile is geocoded again (`FogStore`).
+enum DistrictKey {
+    static func make(name: String, region: ExploreRegion?) -> String {
+        let locality = RegionAreaCatalog.normalize(name)
+        var scope = region
+        let japan = (scope?.countryCode ?? "JP").uppercased() == "JP"
+        if scope?.administrativeArea == nil, japan, let legacy = legacyRegion(locality) { scope = legacy }
+        let country = (scope?.countryCode ?? "").uppercased()
+        let area = scope?.administrativeArea.map(prefecture) ?? ""
+        return country + "|" + area + "|" + locality
     }
+
+    /// The region a bare district name stands for, for tiles geocoded before regions were stored.
+    static func legacyRegion(_ locality: String) -> ExploreRegion? {
+        if ExploreStats.tokyoWards.contains(locality) { return ExploreRegion(administrativeArea: "Tokyo", countryCode: "JP") }
+        if locality == "hakuba" { return ExploreRegion(administrativeArea: "Nagano", countryCode: "JP") }
+        return nil
+    }
+
+    /// The ward, when the key is one of Tokyo's 23.
+    static func tokyoWard(_ key: String) -> String? {
+        let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "JP", parts[1] == "tokyo" else { return nil }
+        let ward = String(parts[2])
+        return ExploreStats.tokyoWards.contains(ward) ? ward : nil
+    }
+
+    /// The offline area (m²) of a district the catalog knows: only Tokyo's wards and Hakuba, in their prefecture.
+    static func catalogArea(_ key: String) -> Double? {
+        if let ward = tokyoWard(key) { return RegionAreaCatalog.area(for: ward) }
+        return key == "JP|nagano|hakuba" ? RegionAreaCatalog.area(for: "hakuba") : nil
+    }
+
+    /// Estimated areas cached before district keys (keyed by the name as geocoded) move to the key of the
+    /// tiles named so.
+    static func migrateEstimates(_ areas: [String: Double], localities: [UInt64: String],
+                                 regions: [UInt64: ExploreRegion]) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for (tile, name) in localities {
+            guard let area = areas[name] else { continue }
+            out[make(name: name, region: regions[tile])] = area
+        }
+        return out
+    }
+
+    /// "Tokyo", "東京都" and "Tokyo Metropolis" are one prefecture.
+    static func prefecture(_ name: String) -> String {
+        if let romaji = prefectures[name] { return romaji }
+        var n = name.lowercased()
+        for suffix in [" prefecture", " metropolis", "-to", "-fu", "-ken"] where n.hasSuffix(suffix) {
+            n = String(n.dropLast(suffix.count))
+        }
+        return n.replacingOccurrences(of: "ō", with: "o").replacingOccurrences(of: "ū", with: "u")
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    private static let prefectures: [String: String] = [
+        "北海道": "hokkaido", "青森県": "aomori", "岩手県": "iwate", "宮城県": "miyagi", "秋田県": "akita",
+        "山形県": "yamagata", "福島県": "fukushima", "茨城県": "ibaraki", "栃木県": "tochigi", "群馬県": "gunma",
+        "埼玉県": "saitama", "千葉県": "chiba", "東京都": "tokyo", "神奈川県": "kanagawa", "新潟県": "niigata",
+        "富山県": "toyama", "石川県": "ishikawa", "福井県": "fukui", "山梨県": "yamanashi", "長野県": "nagano",
+        "岐阜県": "gifu", "静岡県": "shizuoka", "愛知県": "aichi", "三重県": "mie", "滋賀県": "shiga",
+        "京都府": "kyoto", "大阪府": "osaka", "兵庫県": "hyogo", "奈良県": "nara", "和歌山県": "wakayama",
+        "鳥取県": "tottori", "島根県": "shimane", "岡山県": "okayama", "広島県": "hiroshima", "山口県": "yamaguchi",
+        "徳島県": "tokushima", "香川県": "kagawa", "愛媛県": "ehime", "高知県": "kochi", "福岡県": "fukuoka",
+        "佐賀県": "saga", "長崎県": "nagasaki", "熊本県": "kumamoto", "大分県": "oita", "宮崎県": "miyazaki",
+        "鹿児島県": "kagoshima", "沖縄県": "okinawa",
+    ]
 }
